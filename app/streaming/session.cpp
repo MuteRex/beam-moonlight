@@ -1,6 +1,7 @@
 #include "session.h"
 #include "beamstats.h"
 #include "beamnotice.h"
+#include "beammenu.h"
 #include "settings/streamingpreferences.h"
 #include "streaming/streamutils.h"
 #include "backend/richpresencemanager.h"
@@ -581,6 +582,27 @@ bool Session::populateDecoderProperties(SDL_Window* window)
     delete decoder;
 
     return true;
+}
+
+// Beam: see BeamMenu::resizeEdge
+static SDL_HitTestResult SDLCALL beamResizeHitTest(SDL_Window* window, const SDL_Point* point, void*)
+{
+    if (SDL_GetWindowFlags(window) & (SDL_WINDOW_FULLSCREEN | SDL_WINDOW_MAXIMIZED)) {
+        return SDL_HITTEST_NORMAL;
+    }
+    int width, height;
+    SDL_GetWindowSize(window, &width, &height);
+    int edge = BeamMenu::resizeEdge(point->x, point->y, width, height);
+    switch (edge) {
+    case BeamMenu::ResizeTopLeft: return SDL_HITTEST_RESIZE_TOPLEFT;
+    case BeamMenu::ResizeTopRight: return SDL_HITTEST_RESIZE_TOPRIGHT;
+    case BeamMenu::ResizeLeft: return SDL_HITTEST_RESIZE_LEFT;
+    case BeamMenu::ResizeRight: return SDL_HITTEST_RESIZE_RIGHT;
+    case BeamMenu::ResizeBottomLeft: return SDL_HITTEST_RESIZE_BOTTOMLEFT;
+    case BeamMenu::ResizeBottom: return SDL_HITTEST_RESIZE_BOTTOM;
+    case BeamMenu::ResizeBottomRight: return SDL_HITTEST_RESIZE_BOTTOMRIGHT;
+    default: return SDL_HITTEST_NORMAL;
+    }
 }
 
 Session::Session(NvComputer* computer, NvApp& app, StreamingPreferences *preferences)
@@ -1918,6 +1940,9 @@ void Session::exec()
     }
 
     m_InputHandler->setWindow(m_Window);
+
+    // Beam: resizable from its own edges while windowed, snapped or not
+    SDL_SetWindowHitTest(m_Window, beamResizeHitTest, nullptr);
 
     QSvgRenderer svgIconRenderer(QString(":/res/moonlight.svg"));
     QImage svgImage(ICON_SIZE, ICON_SIZE, QImage::Format_RGBA8888);

@@ -230,6 +230,26 @@ int mouseLockStep(const MouseLock& state, bool locked, Uint32 now)
     return MouseLockNone;
 }
 
+int resizeEdge(int x, int y, int width, int height)
+{
+    if (width < 4 * ResizeCornerPx || height < 4 * ResizeCornerPx || x < 0 || y < 0 || x >= width || y >= height) {
+        return ResizeNone;
+    }
+    bool left = x < ResizeEdgePx, right = x >= width - ResizeEdgePx;
+    bool top = y < ResizeEdgePx, bottom = y >= height - ResizeEdgePx;
+    bool nearLeft = x < ResizeCornerPx, nearRight = x >= width - ResizeCornerPx;
+    bool nearTop = y < ResizeCornerPx, nearBottom = y >= height - ResizeCornerPx;
+
+    if ((top && nearLeft) || (left && nearTop)) return ResizeTopLeft;
+    if ((top && nearRight) || (right && nearTop)) return ResizeTopRight;
+    if ((bottom && nearLeft) || (left && nearBottom)) return ResizeBottomLeft;
+    if ((bottom && nearRight) || (right && nearBottom)) return ResizeBottomRight;
+    if (left) return ResizeLeft;
+    if (right) return ResizeRight;
+    if (bottom) return ResizeBottom;
+    return ResizeNone;
+}
+
 void unpremultiply(Uint32* pixels, int count)
 {
     for (int i = 0; i < count; i++) {

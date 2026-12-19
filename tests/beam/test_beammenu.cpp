@@ -371,6 +371,25 @@ static void testMouseLock()
     CHECK(mouseLockStep(zero, false, MouseLockConfirmMs + 1) == MouseLockLock);
 }
 
+static void testResizeEdge()
+{
+    const int W = 960, H = 1040;
+    CHECK(resizeEdge(500, 500, W, H) == ResizeNone);
+    CHECK(resizeEdge(0, 500, W, H) == ResizeLeft);
+    CHECK(resizeEdge(W - 1, 500, W, H) == ResizeRight);
+    CHECK(resizeEdge(500, H - 1, W, H) == ResizeBottom);
+    CHECK(resizeEdge(ResizeEdgePx, 500, W, H) == ResizeNone);         // just inside
+    CHECK(resizeEdge(0, H - 5, W, H) == ResizeBottomLeft);
+    CHECK(resizeEdge(10, H - 1, W, H) == ResizeBottomLeft);
+    CHECK(resizeEdge(W - 3, H - 3, W, H) == ResizeBottomRight);
+    CHECK(resizeEdge(0, 0, W, H) == ResizeTopLeft);
+    CHECK(resizeEdge(W - 1, 10, W, H) == ResizeTopRight);
+    CHECK(resizeEdge(W / 2, 0, W, H) == ResizeNone);                  // the pill's top edge
+    CHECK(resizeEdge(200, 2, W, H) == ResizeNone);                    // the rest of the top edge
+    CHECK(resizeEdge(-1, 500, W, H) == ResizeNone);
+    CHECK(resizeEdge(0, 30, 40, 40) == ResizeNone);                   // tiny window: no edges
+}
+
 static void testUnpremultiply()
 {
     Uint32 px[4] = { 0x00000000, 0xFFFFFFFF, 0x80404040, 0x80FF0000 };
@@ -395,6 +414,7 @@ int main()
     testKeyList();
     testHotspot();
     testMouseLock();
+    testResizeEdge();
     testUnpremultiply();
 
     std::printf("%d checks, %d failed\n", g_Checks, g_Failures);

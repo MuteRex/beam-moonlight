@@ -137,6 +137,16 @@ void mouseLockForget(MouseLock& state);
 // What to do now; asks again every tick until the caller's state matches
 int mouseLockStep(const MouseLock& state, bool locked, Uint32 now);
 
+// Windowed stream: the window's own edges resize it, so it can be resized
+// even when GNOME has snapped it (libdecor drops its resize borders then).
+// Left, right and bottom edges and all four corners; the top edge only at
+// its corners, so the pill and the title bar stay clickable.
+enum ResizeEdge { ResizeNone, ResizeTopLeft, ResizeTopRight, ResizeLeft, ResizeRight,
+                  ResizeBottomLeft, ResizeBottom, ResizeBottomRight };
+const int ResizeEdgePx = 6;
+const int ResizeCornerPx = 16;
+int resizeEdge(int x, int y, int width, int height);
+
 // KMS cursor pixels are premultiplied ARGB8888; SDL cursors want straight alpha
 void unpremultiply(Uint32* pixels, int count);
 
