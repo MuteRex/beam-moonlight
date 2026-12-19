@@ -1,4 +1,5 @@
 #include "streaming/session.h"
+#include "streaming/beamnotice.h"
 
 #include <string>
 #include <vector>
@@ -269,17 +270,7 @@ void SdlInputHandler::performSpecialKeyCombo(KeyCombo combo)
         break;
 
     case KeyComboToggleMouseMode:
-        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                    "Detected mouse mode toggle combo");
-
-        // Uncapture input
-        setCaptureActive(false);
-
-        // Toggle mouse mode
-        m_AbsoluteMouseMode = !m_AbsoluteMouseMode;
-
-        // Recapture input
-        setCaptureActive(true);
+        // Beam: disabled; the mouse locks by itself while a game has it
         break;
 
     case KeyComboToggleCursorHide:
@@ -430,6 +421,13 @@ void SdlInputHandler::handleKeyEvent(SDL_KeyboardEvent* event)
                 performSpecialKeyCombo(m_SpecialKeyCombos[i].keyCombo);
                 return;
             }
+        }
+    }
+
+    // Beam: keys kept on this computer (e.g. a push-to-talk key)
+    for (SDL_Keycode key : m_LocalKeys) {
+        if (event->keysym.sym == key) {
+            return;
         }
     }
 

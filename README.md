@@ -17,7 +17,7 @@ A clickable pill at the top centre of the stream opens a menu drawn over the
 video, so stream controls don't need memorised shortcuts.
 
 - **Idle:** a slim handle on the top edge that expands into a "Beam" pill on hover.
-- **Menu items:** Mouse mode (Desktop/Game), Fullscreen, Full immersion,
+- **Menu items:** Instant cursor, Fullscreen, Full immersion,
   Screen, Performance stats (cycles Off → Basic → Standard → Advanced), Paste
   clipboard (Stop pasting while one is typing), Release/Capture mouse,
   Minimize, Disconnect.
@@ -26,20 +26,79 @@ video, so stream controls don't need memorised shortcuts.
   is GNOME's own way out). Off returns them to the local desktop.
 - **Screen** buttons switch which host monitor is streamed, by sending
   Sunshine's Ctrl+Alt+Shift+F1..F12 shortcut as real key presses.
-- **Ctrl+Alt+Shift+B** opens/closes the menu from anywhere, including Game
-  mode, where it temporarily releases mouse capture and restores it on close.
+- **One mouse mode, like Parsec:** the mouse is free (absolute) and drawn
+  locally. When the PC hides its cursor while you're using the mouse in the
+  stream for 300 ms (a game took it), the mouse locks (relative, pointer
+  lock); when the PC's cursor shows again for 150 ms it unlocks, back where
+  the PC's pointer is. A video player hiding its cursor while the mouse rests
+  doesn't lock, because moving shows its cursor again first. Needs
+  beam-cursord on the PC; without it the mouse never locks and a notice says
+  so once. Logged as `BEAM-MOUSE-LOCK on|off`. Moonlight's Ctrl+Alt+Shift+M
+  mouse mode toggle is disabled. Rule: `BeamMenu::MouseLock` (unit tested).
+- **Instant cursor:** like Parsec, the pointer is drawn on the
+  client, so it moves with no stream delay, and Sunshine is asked to stop
+  drawing its own (its Ctrl+Alt+Shift+N shortcut, sent as real key presses).
+  Sunshine's flag is global and outlives the session, so the fork turns it
+  back on before disconnecting and logs `BEAM-HOST-CURSOR hidden|shown`; Beam
+  remembers a host left hidden by a dropped stream and passes
+  `BEAM_HOST_CURSOR_HIDDEN=1` next time. Locking the mouse doesn't touch the
+  flag (the chord's Ctrl/Alt/Shift would reach the game). Limit: if Sunshine
+  restarts while hidden the state is out of step until you toggle the item twice.
+  `BEAM_LOCAL_CURSOR=1` turns it on at start.
+- **Smooth touchpad scrolling:** scroll deltas smaller than one high-res unit
+  are carried over instead of being rounded away, so slow two-finger scrolls
+  reach the host.
+- **Ctrl+Alt+Shift+B** opens/closes the menu from anywhere. While a game has
+  the mouse locked it's the way to the menu: it releases the lock while the
+  menu is open and restores it on close. Ctrl+Alt+Shift+Z frees the mouse.
+- The pill's hit area reaches up to the top edge of the window, so a cursor
+  pushed against the edge still lands on it.
 - Items call Moonlight's existing shortcut handlers, so no stream logic is duplicated.
 - Clicks on the pill or menu never reach the host. Buttons held when the menu
   opens are released on the host, so nothing gets stuck down.
-- The real cursor is shown over the pill and menu (in Desktop mouse mode the
-  host-drawn cursor would otherwise be hidden under the overlay).
+- The real cursor is shown over the pill and menu (with the instant cursor off
+  the host-drawn cursor would otherwise be hidden under the overlay).
 - Scales with display height (1×–2.5×) and re-places itself on window resize.
 
 Files: `app/streaming/input/controls.cpp` (drawing, menu state, actions),
-`app/streaming/beammenu.{h,cpp}` (layout, hit-testing, the screen-switch chord,
+`app/streaming/beammenu.{h,cpp}` (layout, hit-testing, the mouse lock rule, the screen-switch chord,
 the immersion rule; no window needed, so it's unit tested),
 `app/streaming/beamdraw.{h,cpp}` (anti-aliased rounded shapes and text),
 hooks in `input.cpp`, `mouse.cpp`, `keyboard.cpp`, `session.cpp`.
+
+### Host cursor, notices, snap back to live
+
+- **Host cursor helper** (`BEAM_CURSOR_HELPER=host:port`, Beam's
+  `host/beam-cursord` on the PC): the PC's cursor image, position and
+  visibility from its KMS cursor plane. With the instant cursor, the free
+  local pointer takes the PC's shape; KMS has no hotspot, so it is
+  worked out once the pointer rests (pointer sent minus image top-left) and
+  cached per shape. A hidden PC cursor hides the local one, and drives the
+  mouse lock above. While the PC's cursor is hidden the free mouse already
+  sends relative motion instead of positions, as a Parsec host converts them,
+  so games track before the lock kicks in. Code: `app/streaming/beamcursor.{h,cpp}`
+  (network thread), `app/streaming/input/hostcursor.cpp`.
+- **Notices** (`app/streaming/beamnotice.{h,cpp}`): one card under the pill.
+  Warnings: network losing ≥5% of frames for 2 s, decoding slower than 80% of
+  the frame interval for 3 s, host encode ≥20 ms for 3 s, and Moonlight's poor
+  connection status (replacing its red text). `BEAM_WARNINGS=0` turns the
+  stats warnings off. Hints: the menu shortcut at start (`BEAM_HINTS=1`), how
+  to free a locked mouse (once a session), and the cursor helper not running. Each is logged as `BEAM-NOTICE`.
+- **Snap back to live**: with 4 or more frames waiting to be decoded, the
+  decoder returns `DR_NEED_IDR`, so moonlight-common-c drops the queue and asks
+  for a fresh IDR, at most every 2 s and not while the decoder warms up.
+  Moonlight on its own waits for 15 queued frames. Logged as `BEAM-CATCHUP`;
+  `BEAM_CATCHUP=0` turns it off.
+- **Local keys** (`BEAM_LOCAL_KEYS="F13, Scroll Lock"`): never sent to the
+  host, like Parsec's "Ignore Hotkey" for push-to-talk.
+
+### Per-second samples for Test connection
+
+With `BEAM_SAMPLE_LOG=1` the decoder logs one line a second:
+`BEAM-SAMPLE mbps=… fps=… drop=… frames=… rtt=… var=… host=…` (received video
+bitrate, frames received, frames lost on the network out of the total, RTT
+estimate, host processing latency). Beam's Test connection graphs these live.
+Code: `FFmpegVideoDecoder::logBeamSample` in `app/streaming/video/ffmpeg.cpp`.
 
 ### Performance stats panel (replaces the plain-text stats)
 The stats overlay (Ctrl+Alt+Shift+S, the menu, or the gamepad combo) is now a

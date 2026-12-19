@@ -1,6 +1,8 @@
 #include <Limelight.h>
 #include "ffmpeg.h"
 #include "streaming/beamstats.h"
+#include "streaming/beammenu.h"
+#include "streaming/beamnotice.h"
 #include "utils.h"
 #include "streaming/session.h"
 
@@ -242,6 +244,17 @@ FFmpegVideoDecoder::FFmpegVideoDecoder(bool testOnly)
       m_DecoderThread(nullptr)
 {
     SDL_zero(m_ActiveWndVideoStats);
+    m_BeamSampleLog = qEnvironmentVariableIntValue("BEAM_SAMPLE_LOG") != 0;
+    {
+        bool set = false;
+        int value = qEnvironmentVariableIntValue("BEAM_CATCHUP", &set);
+        m_BeamCatchUp = !set || value != 0;
+    }
+    m_BeamCatchingUp = false;
+    m_BeamLastCatchUpMs = 0;
+    SDL_zero(m_BeamHealth);
+    m_BeamHealthShown = BeamMenu::HealthOk;
+    m_BeamWndBytes = 0;
     SDL_zero(m_LastWndVideoStats);
     SDL_zero(m_GlobalVideoStats);
 
@@ -1066,6 +1079,69 @@ void FFmpegVideoDecoder::publishBeamStats(VIDEO_STATS& stats)
     s.clientCpuPct = BeamStats::sampleProcessCpu();
 
     BeamStats::publish(s);
+}
+
+void FFmpegVideoDecoder::checkBeamHealth(VIDEO_STATS& stats)
+{
+    if (!BeamNotice::warningsEnabled()) {
+        return;
+    }
+
+    BeamMenu::HealthSample sample = {};
+    sample.targetFps = m_StreamFps;
+    if (stats.totalFrames > 0) {
+        sample.networkDropPct = (double)stats.networkDroppedFrames / stats.totalFrames * 100;
+    }
+    if (stats.decodedFrames > 0) {
+        sample.decodeMs = (double)stats.totalDecodeTimeUs / 1000.0 / stats.decodedFrames;
+    }
+    if (stats.framesWithHostProcessingLatency > 0) {
+        sample.hostMs = (double)stats.totalHostProcessingLatency / 10 / stats.framesWithHostProcessingLatency;
+    }
+
+    int health = BeamMenu::evaluateHealth(m_BeamHealth, sample);
+    if (health == m_BeamHealthShown) {
+        return;
+    }
+    m_BeamHealthShown = health;
+
+    switch (health) {
+    case BeamMenu::HealthNetwork:
+        BeamNotice::show(BeamNotice::SourceHealth, BeamNotice::LevelWarning, "The network is dropping frames",
+                         "Try a lower bitrate, 5 GHz Wi-Fi or Ethernet", 0);
+        break;
+    case BeamMenu::HealthDecode:
+        BeamNotice::show(BeamNotice::SourceHealth, BeamNotice::LevelWarning, "This computer can't decode fast enough",
+                         "Lower the resolution or frame rate in Beam", 0);
+        break;
+    case BeamMenu::HealthHostEncode:
+        BeamNotice::show(BeamNotice::SourceHealth, BeamNotice::LevelWarning, "The PC is slow to encode",
+                         "It may be overloaded or encoding on its CPU", 0);
+        break;
+    default:
+        BeamNotice::clear(BeamNotice::SourceHealth);
+        break;
+    }
+}
+
+void FFmpegVideoDecoder::logBeamSample(VIDEO_STATS& stats)
+{
+    // Beam's Test connection graphs these live (beam/bench.py parses the line)
+    double seconds = (LiGetMicroseconds() - stats.measurementStartUs) / 1e6;
+    if (seconds <= 0) {
+        return;
+    }
+    uint32_t rtt = 0, rttVariance = 0;
+    LiGetEstimatedRttInfo(&rtt, &rttVariance);
+    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                "BEAM-SAMPLE mbps=%.2f fps=%.1f drop=%u frames=%u rtt=%u var=%u host=%.1f",
+                m_BeamWndBytes * 8 / 1e6 / seconds,
+                stats.receivedFrames / seconds,
+                stats.networkDroppedFrames,
+                stats.totalFrames,
+                rtt, rttVariance,
+                stats.framesWithHostProcessingLatency > 0
+                    ? (double)stats.totalHostProcessingLatency / 10 / stats.framesWithHostProcessingLatency : 0.0);
 }
 
 void FFmpegVideoDecoder::logVideoStats(VIDEO_STATS& stats, const char* title)
@@ -2126,6 +2202,9 @@ void FFmpegVideoDecoder::decoderThreadProc()
 
                         // Store the presentation time (90 kHz timebase)
                         frame->pts = (int64_t)du.rtpTimestamp;
+
+                        // Beam: first-packet time, for BeamPresent's latency figures
+                        frame->opaque = (void*)(uintptr_t)du.receiveTimeUs;
                     }
 
                     m_ActiveWndVideoStats.decodedFrames++;
@@ -2201,6 +2280,12 @@ int FFmpegVideoDecoder::submitDecodeUnit(PDECODE_UNIT du)
         m_ActiveWndVideoStats.measurementStartUs = LiGetMicroseconds();
         m_LastFrameNumber = du->frameNumber;
     }
+    else if (m_BeamCatchingUp) {
+        // Frames we dropped on purpose to catch up are not network losses
+        m_ActiveWndVideoStats.totalFrames += du->frameNumber - (m_LastFrameNumber + 1);
+        m_LastFrameNumber = du->frameNumber;
+        m_BeamCatchingUp = false;
+    }
     else {
         // Any frame number greater than m_LastFrameNumber + 1 represents a dropped frame
         m_ActiveWndVideoStats.networkDroppedFrames += du->frameNumber - (m_LastFrameNumber + 1);
@@ -2209,6 +2294,22 @@ int FFmpegVideoDecoder::submitDecodeUnit(PDECODE_UNIT du)
     }
 
     m_BwTracker.AddBytes(du->fullLength);
+    m_BeamWndBytes += du->fullLength;
+
+    // Beam: snap back to live, like Parsec's keyframe fast-forward. Moonlight
+    // drops the queued frames and shows nothing new until a fresh IDR arrives.
+    // The cooldown starts at the first frame: frames queue up while the
+    // decoder warms up, and that isn't lag worth an extra IDR.
+    if (m_FramesIn == 0) {
+        m_BeamLastCatchUpMs = SDL_max(SDL_GetTicks(), (Uint32)1);
+    }
+    if (m_BeamCatchUp && m_FramesIn != 0 &&
+            BeamMenu::shouldCatchUp(LiGetPendingVideoFrames(), du->frameType == FRAME_TYPE_IDR,
+                                    SDL_GetTicks(), m_BeamLastCatchUpMs)) {
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "BEAM-CATCHUP pending=%d", LiGetPendingVideoFrames());
+        m_BeamCatchingUp = true;
+        return DR_NEED_IDR;
+    }
 
     // Flip stats windows roughly every second
     if (LiGetMicroseconds() > m_ActiveWndVideoStats.measurementStartUs + 1000000) {
@@ -2221,6 +2322,12 @@ int FFmpegVideoDecoder::submitDecodeUnit(PDECODE_UNIT du)
             // Beam: styled multi-level panel instead of the plain-text stats
             publishBeamStats(lastTwoWndStats);
         }
+
+        if (m_BeamSampleLog) {
+            logBeamSample(m_ActiveWndVideoStats);
+        }
+        checkBeamHealth(m_ActiveWndVideoStats);
+        m_BeamWndBytes = 0;
 
         // Accumulate these values into the global stats
         addVideoStats(m_ActiveWndVideoStats, m_GlobalVideoStats);

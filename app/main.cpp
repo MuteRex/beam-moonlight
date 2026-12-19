@@ -52,6 +52,7 @@
 #include "backend/computermanager.h"
 #include "backend/systemproperties.h"
 #include "streaming/session.h"
+#include "streaming/beamdraw.h"
 #include "settings/streamingpreferences.h"
 #include "gui/sdlgamepadkeynavigation.h"
 
@@ -421,6 +422,7 @@ void configureSignalHandlers()
 int main(int argc, char *argv[])
 {
     SDL_SetMainReady();
+    BeamDraw::applyBeamThemeEnv();
 
     // Set the app version for the QCommandLineParser's showVersion() command
     QCoreApplication::setApplicationVersion(VERSION_STR);
@@ -715,8 +717,9 @@ int main(int argc, char *argv[])
     // Set our app name for SDL to use with PulseAudio and PipeWire. This matches what we
     // provide as our app name to libsoundio too. On SDL 2.0.18+, SDL_APP_NAME is also used
     // for screensaver inhibitor reporting.
-    SDL_SetHint(SDL_HINT_AUDIO_DEVICE_APP_NAME, "Moonlight");
-    SDL_SetHint(SDL_HINT_APP_NAME, "Moonlight");
+    SDL_SetHint(SDL_HINT_AUDIO_DEVICE_APP_NAME, qEnvironmentVariableIsEmpty("BEAM_DESKTOP_FILE") ? "Moonlight" : "Beam");
+    // Name shown for the stream in the sound settings (Beam when it launched us)
+    SDL_SetHint(SDL_HINT_APP_NAME, qEnvironmentVariableIsEmpty("BEAM_DESKTOP_FILE") ? "Moonlight" : "Beam");
 
     // SDL will try to lock the mouse cursor on Wayland if it's not visible in order to
     // support applications that assume they can warp the cursor (which isn't possible
@@ -925,10 +928,16 @@ int main(int argc, char *argv[])
     app.setWindowIcon(QIcon(":/res/moonlight.svg"));
 #endif
 
-    // This is necessary to show our icon correctly on Wayland
-    app.setDesktopFileName("com.moonlight_stream.Moonlight");
-    qputenv("SDL_VIDEO_WAYLAND_WMCLASS", "com.moonlight_stream.Moonlight");
-    qputenv("SDL_VIDEO_X11_WMCLASS", "com.moonlight_stream.Moonlight");
+    // This is necessary to show our icon correctly on Wayland.
+    // Beam passes its own desktop file id so the stream window shows
+    // in the dock as Beam, with Beam's icon.
+    QByteArray desktopFile = qgetenv("BEAM_DESKTOP_FILE");
+    if (desktopFile.isEmpty()) {
+        desktopFile = "com.moonlight_stream.Moonlight";
+    }
+    app.setDesktopFileName(QString::fromUtf8(desktopFile));
+    qputenv("SDL_VIDEO_WAYLAND_WMCLASS", desktopFile);
+    qputenv("SDL_VIDEO_X11_WMCLASS", desktopFile);
 
     // Register our C++ types for QML
     qmlRegisterType<ComputerModel>("ComputerModel", 1, 0, "ComputerModel");

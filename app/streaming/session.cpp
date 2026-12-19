@@ -1,5 +1,6 @@
 #include "session.h"
 #include "beamstats.h"
+#include "beamnotice.h"
 #include "settings/streamingpreferences.h"
 #include "streaming/streamutils.h"
 #include "backend/richpresencemanager.h"
@@ -184,6 +185,23 @@ void Session::clConnectionStatusUpdate(int connectionStatus)
         // Don't display the overlay if mouse emulation is already using it
         return;
     }
+
+#ifdef Q_OS_LINUX
+    // Beam: a styled notice under the pill instead of red text
+    switch (connectionStatus)
+    {
+    case CONN_STATUS_POOR:
+        BeamNotice::show(BeamNotice::SourceConnection, BeamNotice::LevelWarning, "Slow connection to the PC",
+                         s_ActiveSession->m_StreamConfig.bitrate > 5000 ?
+                             "Lower the bitrate in Beam, or use 5 GHz Wi-Fi or Ethernet" :
+                             "The network can't keep up right now", 0);
+        break;
+    case CONN_STATUS_OKAY:
+        BeamNotice::clear(BeamNotice::SourceConnection);
+        break;
+    }
+    return;
+#endif
 
     switch (connectionStatus)
     {
@@ -977,9 +995,7 @@ bool Session::validateLaunch(SDL_Window* testWindow)
         return false;
     }
 
-    if (m_Preferences->absoluteMouseMode && !m_App.isAppCollectorGame) {
-        emitLaunchWarning(tr("Your selection to enable remote desktop mouse mode may cause problems in games."));
-    }
+    // Beam: the free (absolute) mouse is always the start; it locks for games by itself
 
     if (m_Preferences->videoDecoderSelection == StreamingPreferences::VDS_FORCE_SOFTWARE) {
         emitLaunchWarning(tr("Your settings selection to force software decoding may cause poor streaming performance."));
@@ -1983,8 +1999,15 @@ void Session::exec()
     m_OverlayManager.setOverlayState(Overlay::OverlayDebug, m_Preferences->showPerformanceOverlay);
 
     // Beam: show the in-session controls pill; start the stats from scratch
+    BeamNotice::reset();
     m_InputHandler->setControlsVisible(true);
     BeamStats::reset();
+    m_InputHandler->applyLocalCursor();
+    m_InputHandler->startHostCursor();
+    if (qEnvironmentVariableIntValue("BEAM_HINTS") != 0) {
+        BeamNotice::show(BeamNotice::SourceHint, BeamNotice::LevelInfo, "Beam menu: Ctrl+Alt+Shift+B",
+                         "or click the handle at the top of the screen", 6000);
+    }
 
     // Switch to async logging mode when we enter the SDL loop
     StreamUtils::enterAsyncLoggingMode();
@@ -2039,6 +2062,12 @@ void Session::exec()
                 break;
             case SDL_CODE_FLUSH_WINDOW_EVENT_BARRIER:
                 m_FlushingWindowEventsRef--;
+                break;
+            case SDL_CODE_BEAM_REFRESH_CONTROLS:
+                m_InputHandler->refreshControls();
+                break;
+            case SDL_CODE_BEAM_CURSOR:
+                m_InputHandler->handleHostCursorEvent((BeamCursor::Message*)event.user.data1);
                 break;
             case SDL_CODE_GAMECONTROLLER_RUMBLE:
                 m_InputHandler->rumble((uint16_t)(uintptr_t)event.user.data1,
@@ -2354,6 +2383,10 @@ DispatchDeferredCleanup:
 
     // Raise any keys that are still down
     m_InputHandler->raiseAllKeys();
+
+    // Beam: Sunshine's cursor flag outlives the session
+    m_InputHandler->stopHostCursor();
+    m_InputHandler->restoreHostCursor();
 
     // Destroy the input handler now. This must be destroyed
     // before allowwing the UI to continue execution or it could

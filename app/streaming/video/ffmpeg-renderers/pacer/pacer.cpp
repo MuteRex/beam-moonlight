@@ -1,4 +1,5 @@
 #include "pacer.h"
+#include "beampresent.h"
 #include "streaming/streamutils.h"
 
 #ifdef Q_OS_WIN32
@@ -47,6 +48,7 @@ Pacer::Pacer(IFFmpegRenderer* renderer, PVIDEO_STATS videoStats) :
 Pacer::~Pacer()
 {
     m_Stopping = true;
+    BeamPresent::shutdown();
 
     // Stop the V-sync thread
     if (m_VsyncThread != nullptr) {
@@ -262,6 +264,7 @@ void Pacer::handleVsync(int timeUntilNextVsyncMillis)
 
 bool Pacer::initialize(SDL_Window* window, int maxVideoFps, bool enablePacing)
 {
+    BeamPresent::initialize(window);
     m_MaxVideoFps = maxVideoFps;
     m_DisplayFps = StreamUtils::getDisplayRefreshRate(window);
     m_RendererAttributes = m_VsyncRenderer->getRendererAttributes();
@@ -335,6 +338,9 @@ void Pacer::renderFrame(AVFrame* frame)
     // Count time spent in Pacer's queues
     uint64_t beforeRender = LiGetMicroseconds();
     m_VideoStats->totalPacerTimeUs += (beforeRender - (uint64_t)frame->pkt_dts);
+
+    // Beam: ask the compositor when this frame reaches the screen
+    BeamPresent::request((uint64_t)(uintptr_t)frame->opaque, beforeRender);
 
     // Render it
     m_VsyncRenderer->renderFrame(frame);

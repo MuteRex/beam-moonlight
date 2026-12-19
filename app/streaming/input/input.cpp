@@ -1,6 +1,7 @@
 #include <Limelight.h>
 #include "SDL_compat.h"
 #include "streaming/session.h"
+#include "streaming/beamnotice.h"
 #include "settings/mappingmanager.h"
 #include "path.h"
 #include "utils.h"
@@ -103,7 +104,8 @@ SdlInputHandler::SdlInputHandler(StreamingPreferences& prefs, int streamWidth, i
     m_SpecialKeyCombos[KeyComboToggleMouseMode].keyCombo = KeyComboToggleMouseMode;
     m_SpecialKeyCombos[KeyComboToggleMouseMode].keyCode = SDLK_m;
     m_SpecialKeyCombos[KeyComboToggleMouseMode].scanCode = SDL_SCANCODE_M;
-    m_SpecialKeyCombos[KeyComboToggleMouseMode].enabled = true;
+    // Beam: one mouse mode; it locks by itself while a game has the mouse
+    m_SpecialKeyCombos[KeyComboToggleMouseMode].enabled = false;
 
     m_SpecialKeyCombos[KeyComboToggleCursorHide].keyCombo = KeyComboToggleCursorHide;
     m_SpecialKeyCombos[KeyComboToggleCursorHide].keyCode = SDLK_c;
@@ -154,6 +156,22 @@ SdlInputHandler::SdlInputHandler(StreamingPreferences& prefs, int streamWidth, i
     int screens = qEnvironmentVariableIntValue("BEAM_SCREENS", &screensSet);
     m_ControlsScreens = screensSet ? SDL_max(1, SDL_min(k_ControlsMaxScreens, screens)) : 2;
     m_ControlsScreen = 0;
+    m_ScrollRemainderX = m_ScrollRemainderY = 0;
+    m_ControlsNoticeWidth = m_ControlsNoticeHeight = 0;
+    m_LocalKeys = BeamMenu::parseKeyList(qgetenv("BEAM_LOCAL_KEYS").constData());
+    m_HintedRelative = false;
+    m_LocalCursor = qEnvironmentVariableIntValue("BEAM_LOCAL_CURSOR") != 0;
+    m_HostCursorClient = nullptr;
+    m_HostCursorConnected = false;
+    m_HostCursorFailNoticed = false;
+    SDL_zero(m_MouseLock);
+    BeamMenu::hotspotReset(m_HotspotSolver);
+    SDL_zero(m_HostPlane);
+    m_HostShape.id = 0;
+    m_HostShape.width = m_HostShape.height = m_HostShape.offsetX = m_HostShape.offsetY = 0;
+    m_HostSdlCursor = nullptr;
+    m_HostSdlCursorKey = 0;
+    m_HostCursorHidden = qEnvironmentVariableIntValue("BEAM_HOST_CURSOR_HIDDEN") != 0;
     m_PasteThread = nullptr;
     SDL_AtomicSet(&m_PasteCancel, 0);
     SDL_AtomicSet(&m_PasteRunning, 0);
@@ -241,6 +259,7 @@ SdlInputHandler::SdlInputHandler(StreamingPreferences& prefs, int streamWidth, i
 
 SdlInputHandler::~SdlInputHandler()
 {
+    stopHostCursor();
     cleanupControls();
     cancelPaste();
 
@@ -379,6 +398,13 @@ bool SdlInputHandler::isSystemKeyCaptureActive()
 void SdlInputHandler::setCaptureActive(bool active)
 {
     if (active) {
+        // Beam: say once per session how to get the mouse back, like Parsec
+        if (!m_AbsoluteMouseMode && !m_HintedRelative && m_ControlsVisible) {
+            m_HintedRelative = true;
+            BeamNotice::show(BeamNotice::SourceHint, BeamNotice::LevelInfo, "Mouse locked to the game",
+                             "Ctrl+Alt+Shift+B opens the Beam menu  \u00b7  Ctrl+Alt+Shift+Z frees the mouse", 6000);
+        }
+
         // If we're in relative mode, try to activate SDL's relative mouse mode
         if (m_AbsoluteMouseMode || SDL_SetRelativeMouseMode(SDL_TRUE) < 0) {
             // Relative mouse mode didn't work or was disabled, so we'll just hide the cursor

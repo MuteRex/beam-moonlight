@@ -187,8 +187,12 @@ SOURCES += \
     settings/streamingpreferences.cpp \
     streaming/input/abstouch.cpp \
     streaming/input/controls.cpp \
+    streaming/input/hostcursor.cpp \
     streaming/beamdraw.cpp \
+    streaming/video/ffmpeg-renderers/pacer/beampresent.cpp \
+    streaming/beamcursor.cpp \
     streaming/beammenu.cpp \
+    streaming/beamnotice.cpp \
     streaming/beamstats.cpp \
     streaming/input/gamepad.cpp \
     streaming/input/input.cpp \
@@ -233,7 +237,10 @@ HEADERS += \
     settings/streamingpreferences.h \
     streaming/input/input.h \
     streaming/beamdraw.h \
+    streaming/video/ffmpeg-renderers/pacer/beampresent.h \
+    streaming/beamcursor.h \
     streaming/beammenu.h \
+    streaming/beamnotice.h \
     streaming/beamstats.h \
     streaming/session.h \
     streaming/audio/renderers/renderer.h \
@@ -452,8 +459,10 @@ wayland {
     message(Wayland extensions enabled)
 
     DEFINES += HAS_WAYLAND
-    SOURCES += streaming/video/ffmpeg-renderers/pacer/waylandvsyncsource.cpp
-    HEADERS += streaming/video/ffmpeg-renderers/pacer/waylandvsyncsource.h
+    SOURCES += streaming/video/ffmpeg-renderers/pacer/waylandvsyncsource.cpp \
+               streaming/video/ffmpeg-renderers/pacer/presentation-time-protocol.c
+    HEADERS += streaming/video/ffmpeg-renderers/pacer/waylandvsyncsource.h \
+               streaming/video/ffmpeg-renderers/pacer/presentation-time-client.h
 }
 
 RESOURCES += \

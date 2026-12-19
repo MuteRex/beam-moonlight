@@ -1,6 +1,107 @@
 #include "beamdraw.h"
 
+#include <cctype>
+#include <cstdlib>
+#include <cstring>
+
 namespace BeamDraw {
+
+SDL_Color k_PillBackground = {0x14, 0x14, 0x14, 0xEB};
+SDL_Color k_PanelBackground = {0x1B, 0x1B, 0x1B, 0xF2};
+SDL_Color k_Border = {0x2E, 0x2E, 0x2E, 0xFF};
+SDL_Color k_RowHover = {0x2A, 0x2A, 0x2A, 0xFF};
+SDL_Color k_Accent = {0x9A, 0xE6, 0x00, 0xFF};
+SDL_Color k_OnAccent = {0x1B, 0x1B, 0x1B, 0xFF};
+SDL_Color k_Text = {0xE8, 0xE8, 0xE8, 0xFF};
+SDL_Color k_TextDim = {0x80, 0x80, 0x80, 0xFF};
+SDL_Color k_Danger = {0xFF, 0x6B, 0x6B, 0xFF};
+SDL_Color k_Handle = {0x9A, 0xE6, 0x00, 0xC0};
+SDL_Color k_Warning = {0xF5, 0xC2, 0x11, 0xFF};
+
+namespace {
+
+Uint8 hexDigit(char c)
+{
+    if (c >= '0' && c <= '9') return (Uint8)(c - '0');
+    if (c >= 'a' && c <= 'f') return (Uint8)(c - 'a' + 10);
+    if (c >= 'A' && c <= 'F') return (Uint8)(c - 'A' + 10);
+    return 0xFF;
+}
+
+bool parseHexColor(const char* value, Uint8* r, Uint8* g, Uint8* b)
+{
+    if (value == nullptr || value[0] != '#' || std::strlen(value) != 7) {
+        return false;
+    }
+    Uint8 out[3];
+    for (int i = 0; i < 3; i++) {
+        Uint8 hi = hexDigit(value[1 + i * 2]);
+        Uint8 lo = hexDigit(value[2 + i * 2]);
+        if (hi == 0xFF || lo == 0xFF) {
+            return false;
+        }
+        out[i] = (Uint8)((hi << 4) | lo);
+    }
+    *r = out[0];
+    *g = out[1];
+    *b = out[2];
+    return true;
+}
+
+bool applyEnvColor(const char* name, SDL_Color& target)
+{
+    Uint8 r, g, b;
+    if (!parseHexColor(std::getenv(name), &r, &g, &b)) {
+        return false;
+    }
+    target.r = r;
+    target.g = g;
+    target.b = b;
+    return true;
+}
+
+}
+
+void applyBeamThemeEnv()
+{
+    bool themed = false;
+    themed |= applyEnvColor("BEAM_COLOR_BG", k_PillBackground);
+    themed |= applyEnvColor("BEAM_COLOR_SURFACE", k_PanelBackground);
+    themed |= applyEnvColor("BEAM_COLOR_RAISED", k_RowHover);
+    themed |= applyEnvColor("BEAM_COLOR_INK", k_Text);
+    themed |= applyEnvColor("BEAM_COLOR_MUTED", k_TextDim);
+    themed |= applyEnvColor("BEAM_COLOR_WARN", k_Warning);
+    themed |= applyEnvColor("BEAM_COLOR_ERROR", k_Danger);
+    themed |= applyEnvColor("BEAM_COLOR_ACCENT", k_Accent);
+    themed |= applyEnvColor("BEAM_COLOR_ON_ACCENT", k_OnAccent);
+
+    // Preserve the original translucent alphas and fixed-opacity companions
+    k_PillBackground.a = 0xEB;
+    k_PanelBackground.a = 0xF2;
+    k_RowHover.a = 0xFF;
+    k_Accent.a = 0xFF;
+    k_OnAccent.a = 0xFF;
+    k_Text.a = 0xFF;
+    k_TextDim.a = 0xFF;
+    k_Danger.a = 0xFF;
+    k_Warning.a = 0xFF;
+    k_Handle.r = k_Accent.r;
+    k_Handle.g = k_Accent.g;
+    k_Handle.b = k_Accent.b;
+    k_Handle.a = 0xC0;
+
+    if (themed) {
+        // Subtle opaque border: ink at ~13% over surface
+        const float t = 0.13f;
+        k_Border.r = (Uint8)(k_PanelBackground.r * (1.0f - t) + k_Text.r * t + 0.5f);
+        k_Border.g = (Uint8)(k_PanelBackground.g * (1.0f - t) + k_Text.g * t + 0.5f);
+        k_Border.b = (Uint8)(k_PanelBackground.b * (1.0f - t) + k_Text.b * t + 0.5f);
+        k_Border.a = 0xFF;
+    }
+    else {
+        k_Border = {0x2E, 0x2E, 0x2E, 0xFF};
+    }
+}
 
 const char* const k_FontCandidates[] = {
     "/usr/share/fonts/truetype/ubuntu/Ubuntu-M.ttf",

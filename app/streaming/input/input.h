@@ -6,8 +6,18 @@
 #include "SDL_compat.h"
 #include <SDL_ttf.h>
 
+#include "streaming/beammenu.h"
+
+#include <map>
 #include <string>
 #include <vector>
+
+namespace BeamCursor { class Client; struct Message; }
+
+// Beam: asks the main thread to redraw the controls overlay (session.cpp)
+#define SDL_CODE_BEAM_REFRESH_CONTROLS 120
+// Beam: a message from the host cursor helper (beamcursor.h)
+#define SDL_CODE_BEAM_CURSOR 121
 
 struct GamepadState {
     SDL_GameController* controller;
@@ -169,6 +179,20 @@ public:
 
     void refreshControls();
 
+    // Beam: the local (instant) cursor, and the host's back before disconnecting
+    void applyLocalCursor();
+
+    void restoreHostCursor();
+
+    // Beam: host cursor helper (BEAM_CURSOR_HELPER=host:port): the host's own
+    // cursor shape, and locking the mouse while a game hides the host's
+    // cursor (see BeamMenu::MouseLock). hostcursor.cpp.
+    void startHostCursor();
+
+    void stopHostCursor();
+
+    void handleHostCursorEvent(BeamCursor::Message* message);
+
     static
     QString getUnmappedGamepads();
 
@@ -218,7 +242,7 @@ private:
         ControlsItemPanel = -3,
         ControlsItemNone = -2,
         ControlsItemPill = -1,
-        ControlsItemMouseMode,
+        ControlsItemLocalCursor,
         ControlsItemFullScreen,
         ControlsItemImmersion,
         ControlsItemScreen,
@@ -239,6 +263,20 @@ private:
     void handleControlsMotionEvent(int windowX, int windowY);
 
     void updateControlsCursor();
+
+    void applyHostCursorShape();
+
+    void noteHostPointer(int x, int y, int videoWidth, int videoHeight);
+
+    void readHostCursorMessage(BeamCursor::Message* message, Uint32 now);
+
+    // Beam: locked = relative mouse for a game; free = absolute
+    void setMouseLocked(bool locked);
+
+    // Beam: the mouse moved or clicked in the stream (for MouseLock)
+    void noteMouseUsed();
+
+    bool videoRect(SDL_Rect* dst);
 
     static KeyCombo comboForItem(int item);
 
@@ -324,10 +362,33 @@ private:
     int m_ControlsHoveredItem;
     int m_ControlsPressedItem;
     float m_ControlsScale;
+    int m_ControlsNoticeWidth, m_ControlsNoticeHeight;   // notice card as last drawn
     TTF_Font* m_ControlsFont;
     TTF_Font* m_ControlsSmallFont;
     int m_ControlsScreens;       // screen buttons shown (BEAM_SCREENS)
     int m_ControlsScreen;        // host screen we last switched to
+    std::vector<SDL_Keycode> m_LocalKeys;   // never sent to the host (BEAM_LOCAL_KEYS)
+    bool m_HintedRelative;       // "mouse locked" hint shown this session
+    BeamCursor::Client* m_HostCursorClient;
+    bool m_HostCursorConnected;
+    bool m_HostCursorFailNoticed;        // "helper isn't running" said once
+    BeamMenu::MouseLock m_MouseLock;
+    BeamMenu::HotspotSolver m_HotspotSolver;
+    struct {
+        bool have, visible;
+        int modeWidth, modeHeight, x, y;
+    } m_HostPlane;
+    struct {
+        Uint32 id;
+        int width, height, offsetX, offsetY;
+        std::vector<Uint32> pixels;
+    } m_HostShape;
+    std::map<Uint32, SDL_Point> m_HostHotspots;  // per shape, relative to its cropped image
+    SDL_Cursor* m_HostSdlCursor;
+    Uint32 m_HostSdlCursorKey;                   // shape, hotspot and scale it was built for
+    bool m_LocalCursor;          // the free mouse is drawn locally (BEAM_LOCAL_CURSOR)
+    bool m_HostCursorHidden;     // what we last told Sunshine (BEAM_HOST_CURSOR_HIDDEN at start)
+    float m_ScrollRemainderX, m_ScrollRemainderY;  // Beam: sub-unit touchpad scroll
 
     // Beam: background typing for paste
     SDL_Thread* m_PasteThread;

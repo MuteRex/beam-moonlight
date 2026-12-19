@@ -88,6 +88,8 @@ void SdlInputHandler::handleMouseButtonEvent(SDL_MouseButtonEvent* event)
             button = BUTTON_RIGHT;
     }
 
+    noteMouseUsed();
+
     LiSendMouseButtonEvent(event->state == SDL_PRESSED ?
                                BUTTON_ACTION_PRESS :
                                BUTTON_ACTION_RELEASE,
@@ -166,8 +168,21 @@ void SdlInputHandler::handleMouseMotionEvent(SDL_MouseMotionEvent* event)
                 m_PendingMouseButtonsAllUpOnVideoRegionLeave = false;
             }
         }
-        if (mouseInVideoRegion || m_MouseWasInVideoRegion || m_PendingMouseButtonsAllUpOnVideoRegionLeave) {
+        // Beam: like Parsec's host, a hidden host cursor (a game took the
+        // mouse) gets relative motion, which games read for mouselook. Sunshine
+        // only moves the pointer for absolute positions, so the game sees none.
+        // This covers the moment before the mouse locks (MouseLockConfirmMs).
+        bool hostCursorHidden = m_HostCursorConnected && m_HostPlane.have && !m_HostPlane.visible;
+        if (hostCursorHidden && mouseInVideoRegion) {
+            if (xrel != 0 || yrel != 0) {
+                LiSendMouseMoveEvent((short)xrel, (short)yrel);
+            }
+        }
+        else if (mouseInVideoRegion || m_MouseWasInVideoRegion || m_PendingMouseButtonsAllUpOnVideoRegionLeave) {
             LiSendMousePositionEvent((short)x, (short)y, dst.w, dst.h);
+
+            // Beam: lets the host cursor helper work out each shape's hotspot
+            noteHostPointer(x, y, dst.w, dst.h);
         }
 
         // Adjust the cursor visibility if applicable
@@ -187,6 +202,9 @@ void SdlInputHandler::handleMouseMotionEvent(SDL_MouseMotionEvent* event)
     else {
         LiSendMouseMoveEvent(xrel, yrel);
     }
+
+    // Beam: using the mouse while the host hides its cursor locks it (MouseLock)
+    noteMouseUsed();
 }
 
 void SdlInputHandler::handleMouseWheelEvent(SDL_MouseWheelEvent* event)
@@ -222,7 +240,14 @@ void SdlInputHandler::handleMouseWheelEvent(SDL_MouseWheelEvent* event)
         event->preciseY = SDL_clamp(event->preciseY, -1.0f, 1.0f);
 #endif
 
-        LiSendHighResScrollEvent((short)(event->preciseY * 120)); // WHEEL_DELTA
+        // Beam: carry the fraction over, so slow touchpad scrolls (well under
+        // one unit per event) add up instead of rounding to nothing
+        m_ScrollRemainderY += event->preciseY * 120; // WHEEL_DELTA
+        short amount = (short)m_ScrollRemainderY;
+        m_ScrollRemainderY -= amount;
+        if (amount != 0) {
+            LiSendHighResScrollEvent(amount);
+        }
     }
 
     if (event->preciseX != 0.0f) {
@@ -237,7 +262,12 @@ void SdlInputHandler::handleMouseWheelEvent(SDL_MouseWheelEvent* event)
         event->preciseX = SDL_clamp(event->preciseX, -1.0f, 1.0f);
 #endif
 
-        LiSendHighResHScrollEvent((short)(event->preciseX * 120)); // WHEEL_DELTA
+        m_ScrollRemainderX += event->preciseX * 120; // WHEEL_DELTA
+        short amount = (short)m_ScrollRemainderX;
+        m_ScrollRemainderX -= amount;
+        if (amount != 0) {
+            LiSendHighResHScrollEvent(amount);
+        }
     }
 #else
     if (event->y != 0) {

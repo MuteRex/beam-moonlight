@@ -1,0 +1,455 @@
+diff --git a/src/ControlStream.c b/src/ControlStream.c
+index 2b5182e..b4d68ee 100644
+--- a/src/ControlStream.c
++++ b/src/ControlStream.c
+@@ -43,6 +43,11 @@ typedef struct _QUEUED_FRAME_FEC_STATUS {
+     LINKED_BLOCKING_QUEUE_ENTRY entry;
+ } QUEUED_FRAME_FEC_STATUS, *PQUEUED_FRAME_FEC_STATUS;
+ 
++typedef struct _QUEUED_FRAME_ARRIVAL {
++    SS_FRAME_ARRIVAL arrival;
++    LINKED_BLOCKING_QUEUE_ENTRY entry;
++} QUEUED_FRAME_ARRIVAL, *PQUEUED_FRAME_ARRIVAL;
++
+ typedef struct _QUEUED_ASYNC_CALLBACK {
+     int typeIndex;
+     union {
+@@ -106,6 +111,10 @@ static bool encryptedControlStream;
+ static bool hdrEnabled;
+ static SS_HDR_METADATA hdrMetadata;
+ 
++// Last good frame at the last loss stats report, and frames fully received since then
++static uint32_t lossReportLastGoodFrame;
++static uint32_t lossReportGoodFrameCount;
++
+ static int intervalGoodFrameCount;
+ static int intervalTotalFrameCount;
+ static uint64_t intervalStartTimeMs;
+@@ -116,6 +125,7 @@ static uint64_t firstFrameTimeMs;
+ 
+ static LINKED_BLOCKING_QUEUE referenceFrameControlQueue;
+ static LINKED_BLOCKING_QUEUE frameFecStatusQueue;
++static LINKED_BLOCKING_QUEUE frameArrivalQueue;
+ static LINKED_BLOCKING_QUEUE asyncCallbackQueue;
+ static PLT_EVENT idrFrameRequiredEvent;
+ 
+@@ -132,6 +142,7 @@ static PPLT_CRYPTO_CONTEXT decryptionCtx;
+ #define IDX_START_B 1
+ #define IDX_INVALIDATE_REF_FRAMES 2
+ #define IDX_LOSS_STATS 3
++#define IDX_FRAME_STATS 4
+ #define IDX_INPUT_DATA 5
+ #define IDX_RUMBLE_DATA 6
+ #define IDX_TERMINATION 7
+@@ -177,7 +188,7 @@ static const short packetTypesGen5[] = {
+     0x0307, // Start B
+     0x0301, // Invalidate reference frames
+     0x0201, // Loss Stats
+-    0x0204, // Frame Stats (unused)
++    0x0204, // Frame Stats (sent only to Sunshine)
+     0x0207, // Input data
+     -1,     // Rumble data (unused)
+     -1,     // Termination (unused)
+@@ -191,7 +202,7 @@ static const short packetTypesGen7[] = {
+     0x0307, // Start B
+     0x0301, // Invalidate reference frames
+     0x0201, // Loss Stats
+-    0x0204, // Frame Stats (unused)
++    0x0204, // Frame Stats (sent only to Sunshine)
+     0x0206, // Input data
+     0x010b, // Rumble data
+     0x0100, // Termination
+@@ -205,7 +216,7 @@ static const short packetTypesGen7Enc[] = {
+     0x0307, // Start B
+     0x0301, // Invalidate reference frames
+     0x0201, // Loss Stats
+-    0x0204, // Frame Stats (unused)
++    0x0204, // Frame Stats (sent only to Sunshine)
+     0x0206, // Input data
+     0x010b, // Rumble data
+     0x0109, // Termination (extended)
+@@ -303,6 +314,7 @@ int initializeControlStream(void) {
+     PltCreateEvent(&idrFrameRequiredEvent);
+     LbqInitializeLinkedBlockingQueue(&referenceFrameControlQueue, 20);
+     LbqInitializeLinkedBlockingQueue(&frameFecStatusQueue, 8); // Limits number of frame status reports per periodic ping interval
++    LbqInitializeLinkedBlockingQueue(&frameArrivalQueue, 24); // Two loss report intervals at 240 FPS
+     LbqInitializeLinkedBlockingQueue(&asyncCallbackQueue, 30);
+     PltCreateMutex(&enetMutex);
+ 
+@@ -343,6 +355,8 @@ int initializeControlStream(void) {
+ 
+     lastGoodFrame = 0;
+     lastSeenFrame = 0;
++    lossReportLastGoodFrame = 0;
++    lossReportGoodFrameCount = 0;
+     disconnectPending = false;
+     intervalGoodFrameCount = 0;
+     intervalTotalFrameCount = 0;
+@@ -378,6 +392,7 @@ void destroyControlStream(void) {
+     PltCloseEvent(&idrFrameRequiredEvent);
+     freeBasicLbqList(LbqDestroyLinkedBlockingQueue(&referenceFrameControlQueue));
+     freeBasicLbqList(LbqDestroyLinkedBlockingQueue(&frameFecStatusQueue));
++    freeBasicLbqList(LbqDestroyLinkedBlockingQueue(&frameArrivalQueue));
+     freeBasicLbqList(LbqDestroyLinkedBlockingQueue(&asyncCallbackQueue));
+ 
+     PltDeleteMutex(&enetMutex);
+@@ -431,6 +446,7 @@ void connectionDetectedFrameLoss(uint32_t startFrame, uint32_t endFrame) {
+ void connectionReceivedCompleteFrame(uint32_t frameIndex, bool frameIsLTR) {
+     lastGoodFrame = frameIndex;
+     intervalGoodFrameCount++;
++    lossReportGoodFrameCount++;
+ 
+     if (frameIsLTR && IS_SUNSHINE() && isReferenceFrameInvalidationEnabled()) {
+         // Queue LTR frame ACK control message
+@@ -468,6 +484,23 @@ void connectionSendFrameFecStatus(PSS_FRAME_FEC_STATUS fecStatus) {
+     }
+ }
+ 
++void connectionObserveFrameArrival(PSS_FRAME_ARRIVAL arrival) {
++    // Only Sunshine hosts get Frame Stats: older ones never had a use for the message
++    if (!IS_SUNSHINE()) {
++        return;
++    }
++
++    // Best-effort, like the FEC status: if the queue is full the host gets one sample fewer,
++    // which its estimator already tolerates
++    PQUEUED_FRAME_ARRIVAL queuedArrival = malloc(sizeof(*queuedArrival));
++    if (queuedArrival != NULL) {
++        queuedArrival->arrival = *arrival;
++        if (LbqOfferQueueItem(&frameArrivalQueue, queuedArrival, &queuedArrival->entry) == LBQ_BOUND_EXCEEDED) {
++            free(queuedArrival);
++        }
++    }
++}
++
+ void connectionSawFrame(uint32_t frameIndex) {
+     LC_ASSERT_VT(!isBefore16(frameIndex, lastSeenFrame));
+ 
+@@ -1385,17 +1418,105 @@ static void controlReceiveThreadFunc(void* context) {
+     }
+ }
+ 
++// Builds and sends a loss stats message: the frames lost since the last one, and the last frame
++// fully received. Returns false only if sending failed.
++static bool sendLossStats(char* payload, uint32_t lossCount) {
++    BYTE_BUFFER byteBuffer;
++
++    BbInitializeWrappedBuffer(&byteBuffer, payload, 0, payloadLengths[IDX_LOSS_STATS], BYTE_ORDER_LITTLE);
++    BbPut32(&byteBuffer, lossCount);
++    BbPut32(&byteBuffer, LOSS_REPORT_INTERVAL_MS);
++    BbPut32(&byteBuffer, 1000);
++    BbPut64(&byteBuffer, lastGoodFrame);
++    BbPut32(&byteBuffer, 0);
++    BbPut32(&byteBuffer, 0);
++    BbPut32(&byteBuffer, 0x14);
++
++    // Send the message (and don't expect a response)
++    return sendMessageAndForget(packetTypes[IDX_LOSS_STATS],
++                                payloadLengths[IDX_LOSS_STATS],
++                                payload,
++                                CTRL_CHANNEL_GENERIC,
++                                0,
++                                false);
++}
++
++// Packs the arrival of every frame received since the last call into as few Frame Stats messages
++// as the payload length of this generation allows. Returns false only if sending failed.
++static bool sendQueuedFrameStats(void) {
++    char payload[128];
++    short length = payloadLengths[IDX_FRAME_STATS];
++    int perMessage = (length - SS_FRAME_STATS_HEADER_SIZE) / SS_FRAME_STATS_ENTRY_SIZE;
++    PQUEUED_FRAME_ARRIVAL queuedArrival;
++
++    if (packetTypes[IDX_FRAME_STATS] < 0 || length <= 0 || length > (short)sizeof(payload) || perMessage <= 0) {
++        // Drop what was queued: this generation has no Frame Stats message to carry it
++        while (LbqPollQueueElement(&frameArrivalQueue, (void**)&queuedArrival) == LBQ_SUCCESS) {
++            free(queuedArrival);
++        }
++        return true;
++    }
++
++    while (LbqGetItemCount(&frameArrivalQueue) > 0) {
++        BYTE_BUFFER byteBuffer;
++        int count = 0;
++
++        memset(payload, 0, length);
++        BbInitializeWrappedBuffer(&byteBuffer, payload, SS_FRAME_STATS_HEADER_SIZE, length - SS_FRAME_STATS_HEADER_SIZE, BYTE_ORDER_BIG);
++        while (count < perMessage && LbqPollQueueElement(&frameArrivalQueue, (void**)&queuedArrival) == LBQ_SUCCESS) {
++            BbPut32(&byteBuffer, queuedArrival->arrival.frameIndex);
++            BbPut32(&byteBuffer, queuedArrival->arrival.firstPacketRecvTimeUs);
++            BbPut32(&byteBuffer, queuedArrival->arrival.lastPacketRecvTimeUs);
++            BbPut32(&byteBuffer, queuedArrival->arrival.bytesReceived);
++            BbPut16(&byteBuffer, queuedArrival->arrival.packetsReceived);
++            free(queuedArrival);
++            count++;
++        }
++        if (count == 0) {
++            break;
++        }
++        payload[0] = (char)count;
++
++        // Unreliable, like the FEC status: a lost report is one sample fewer
++        if (!sendMessageEnet(packetTypes[IDX_FRAME_STATS], length, payload,
++                             CTRL_CHANNEL_GENERIC, ENET_PACKET_FLAG_UNSEQUENCED,
++                             LbqGetItemCount(&frameArrivalQueue) > 0)) {
++            return false;
++        }
++    }
++    return true;
++}
++
++// Frames lost since the last call. Frames complete in order, so every frame between two
++// consecutive last good frames that did not complete was lost.
++static uint32_t takeLossCountSinceLastReport(void) {
++    uint32_t goodFrame = lastGoodFrame;
++    uint32_t goodFrameCount = lossReportGoodFrameCount;
++    uint32_t lossCount = 0;
++
++    if (lossReportLastGoodFrame != 0 && goodFrame > lossReportLastGoodFrame) {
++        uint32_t framesPassed = goodFrame - lossReportLastGoodFrame;
++        lossCount = framesPassed > goodFrameCount ? framesPassed - goodFrameCount : 0;
++    }
++
++    lossReportLastGoodFrame = goodFrame;
++    lossReportGoodFrameCount -= goodFrameCount;
++    return lossCount;
++}
++
+ static void lossStatsThreadFunc(void* context) {
+     BYTE_BUFFER byteBuffer;
+ 
+     if (usePeriodicPing) {
+         char periodicPingPayload[8];
++        char lossStatsPayload[32];
++        uint64_t nextPingTimeMs = 0;
+ 
+-        BbInitializeWrappedBuffer(&byteBuffer, periodicPingPayload, 0, sizeof(periodicPingPayload), BYTE_ORDER_LITTLE);
+-        BbPut16(&byteBuffer, 4); // Length of payload
+-        BbPut32(&byteBuffer, 0); // Timestamp?
++        LC_ASSERT(payloadLengths[IDX_LOSS_STATS] <= (short)sizeof(lossStatsPayload));
+ 
+         while (!PltIsThreadInterrupted(&lossStatsThread)) {
++            uint64_t now;
++
+             // For Sunshine servers, send the more detailed per-frame FEC messages
+             if (IS_SUNSHINE()) {
+                 PQUEUED_FRAME_FEC_STATUS queuedFrameStatus;
+@@ -1419,27 +1540,55 @@ static void lossStatsThreadFunc(void* context) {
+ 
+                     free(queuedFrameStatus);
+                 }
++
++                // And when each frame arrived, in Frame Stats
++                if (!sendQueuedFrameStats()) {
++                    Limelog("Loss Stats: Sending frame stats message failed: %d\n", (int)LastSocketError());
++                    ListenerCallbacks.connectionTerminated(LastSocketFail());
++                    return;
++                }
++
++                // Sunshine also gets the periodic loss stats. Unlike the FEC status messages,
++                // which only come when a frame needed repair, these say every 50 ms how far the
++                // stream has arrived: the last good frame, and how many frames were lost.
++                if (!sendLossStats(lossStatsPayload, takeLossCountSinceLastReport())) {
++                    Limelog("Loss Stats: Transaction failed: %d\n", (int)LastSocketError());
++                    ListenerCallbacks.connectionTerminated(LastSocketFail());
++                    return;
++                }
+             }
+ 
+-            // Send the message (and don't expect a response)
+-            //
+-            // NB: We send this periodic message as reliable to ensure the RTT is recomputed
+-            // regularly. This only happens when an ACK is received to a reliable packet.
+-            // Since the other traffic on this channel is unsequenced, it doesn't really
+-            // cause any negative HOL blocking side-effects.
+-            if (!sendMessageAndForget(0x0200,
+-                                      sizeof(periodicPingPayload),
+-                                      periodicPingPayload,
+-                                      CTRL_CHANNEL_GENERIC,
+-                                      ENET_PACKET_FLAG_RELIABLE,
+-                                      false)) {
+-                Limelog("Loss Stats: Transaction failed: %d\n", (int)LastSocketError());
+-                ListenerCallbacks.connectionTerminated(LastSocketFail());
+-                return;
++            now = PltGetMillis();
++            if (now >= nextPingTimeMs) {
++                // The timestamp is the client's monotonic clock in milliseconds. Sunshine can
++                // follow the delay of the client to host direction with it; older hosts never
++                // read it, so it is only filled for Sunshine.
++                BbInitializeWrappedBuffer(&byteBuffer, periodicPingPayload, 0, sizeof(periodicPingPayload), BYTE_ORDER_LITTLE);
++                BbPut32(&byteBuffer, 4); // Length of payload
++                BbPut32(&byteBuffer, IS_SUNSHINE() ? (uint32_t)now : 0); // Timestamp
++
++                // Send the message (and don't expect a response)
++                //
++                // NB: We send this periodic message as reliable to ensure the RTT is recomputed
++                // regularly. This only happens when an ACK is received to a reliable packet.
++                // Since the other traffic on this channel is unsequenced, it doesn't really
++                // cause any negative HOL blocking side-effects.
++                if (!sendMessageAndForget(0x0200,
++                                          sizeof(periodicPingPayload),
++                                          periodicPingPayload,
++                                          CTRL_CHANNEL_GENERIC,
++                                          ENET_PACKET_FLAG_RELIABLE,
++                                          false)) {
++                    Limelog("Loss Stats: Transaction failed: %d\n", (int)LastSocketError());
++                    ListenerCallbacks.connectionTerminated(LastSocketFail());
++                    return;
++                }
++                nextPingTimeMs = now + PERIODIC_PING_INTERVAL_MS;
+             }
+ 
+             // Wait a bit
+-            PltSleepMsInterruptible(&lossStatsThread, PERIODIC_PING_INTERVAL_MS);
++            PltSleepMsInterruptible(&lossStatsThread,
++                                    IS_SUNSHINE() ? LOSS_REPORT_INTERVAL_MS : PERIODIC_PING_INTERVAL_MS);
+         }
+     }
+     else {
+@@ -1456,23 +1605,8 @@ static void lossStatsThreadFunc(void* context) {
+         }
+ 
+         while (!PltIsThreadInterrupted(&lossStatsThread)) {
+-            // Construct the payload
+-            BbInitializeWrappedBuffer(&byteBuffer, lossStatsPayload, 0, payloadLengths[IDX_LOSS_STATS], BYTE_ORDER_LITTLE);
+-            BbPut32(&byteBuffer, 0);
+-            BbPut32(&byteBuffer, LOSS_REPORT_INTERVAL_MS);
+-            BbPut32(&byteBuffer, 1000);
+-            BbPut64(&byteBuffer, lastGoodFrame);
+-            BbPut32(&byteBuffer, 0);
+-            BbPut32(&byteBuffer, 0);
+-            BbPut32(&byteBuffer, 0x14);
+-
+-            // Send the message (and don't expect a response)
+-            if (!sendMessageAndForget(packetTypes[IDX_LOSS_STATS],
+-                                      payloadLengths[IDX_LOSS_STATS],
+-                                      lossStatsPayload,
+-                                      CTRL_CHANNEL_GENERIC,
+-                                      0,
+-                                      false)) {
++            // Older hosts keep getting the loss count they always got
++            if (!sendLossStats(lossStatsPayload, 0)) {
+                 free(lossStatsPayload);
+                 Limelog("Loss Stats: Transaction failed: %d\n", (int)LastSocketError());
+                 ListenerCallbacks.connectionTerminated(LastSocketFail());
+@@ -1644,6 +1778,7 @@ int stopControlStream(void) {
+     stopping = true;
+     LbqSignalQueueShutdown(&referenceFrameControlQueue);
+     LbqSignalQueueShutdown(&frameFecStatusQueue);
++    LbqSignalQueueShutdown(&frameArrivalQueue);
+     LbqSignalQueueDrain(&asyncCallbackQueue);
+     PltSetEvent(&idrFrameRequiredEvent);
+ 
+diff --git a/src/Limelight-internal.h b/src/Limelight-internal.h
+index e1314c5..6c05718 100644
+--- a/src/Limelight-internal.h
++++ b/src/Limelight-internal.h
+@@ -122,6 +122,7 @@ void connectionDetectedFrameLoss(uint32_t startFrame, uint32_t endFrame);
+ void connectionReceivedCompleteFrame(uint32_t frameIndex, bool frameIsLTR);
+ void connectionSawFrame(uint32_t frameIndex);
+ void connectionSendFrameFecStatus(PSS_FRAME_FEC_STATUS fecStatus);
++void connectionObserveFrameArrival(PSS_FRAME_ARRIVAL arrival);
+ int sendInputPacketOnControlStream(unsigned char* data, int length, uint8_t channelId, uint32_t flags, bool moreData);
+ void flushInputOnControlStream(void);
+ bool isControlDataInTransit(void);
+diff --git a/src/RtpVideoQueue.c b/src/RtpVideoQueue.c
+index a4e022e..dbc8053 100644
+--- a/src/RtpVideoQueue.c
++++ b/src/RtpVideoQueue.c
+@@ -541,7 +541,50 @@ uint32_t RtpvGetCurrentFrameNumber(PRTP_VIDEO_QUEUE queue) {
+     return queue->currentFrameNumber;
+ }
+ 
++// Accounts one packet into the arrival of its frame. Every packet counts, parity and surplus
++// included: what matters is how the bottleneck spread the frame out, not which packets the
++// decoder ended up using.
++static void observeArrivalPacket(PRTP_VIDEO_QUEUE queue, uint32_t frameIndex, int length) {
++    uint32_t nowUs = (uint32_t)PltGetMicroseconds();
++
++    // A late packet of a frame whose arrival was already reported cannot reopen it
++    if (queue->arrivalValid && isBefore32(frameIndex, queue->arrival.frameIndex)) {
++        return;
++    }
++
++    if (queue->arrivalValid && queue->arrival.frameIndex != frameIndex) {
++        // Reported even with a single packet: it has no dispersion, but the host still needs it
++        // to tell a small frame apart from a lost one
++        connectionObserveFrameArrival(&queue->arrival);
++        queue->arrivalValid = false;
++    }
++
++    if (!queue->arrivalValid) {
++        memset(&queue->arrival, 0, sizeof(queue->arrival));
++        queue->arrival.frameIndex = frameIndex;
++        queue->arrival.firstPacketRecvTimeUs = nowUs;
++        queue->arrivalValid = true;
++    }
++
++    queue->arrival.lastPacketRecvTimeUs = nowUs;
++    queue->arrival.bytesReceived += (uint32_t)length;
++    if (queue->arrival.packetsReceived < UINT16_MAX) {
++        queue->arrival.packetsReceived++;
++    }
++}
++
+ int RtpvAddPacket(PRTP_VIDEO_QUEUE queue, PRTP_PACKET packet, int length, PRTPV_QUEUE_ENTRY packetEntry) {
++    // Into the arrival of its frame before any check below can throw the packet away. Once a
++    // frame can be rebuilt the queue moves its window past it, and the parity still on its way is
++    // rejected as behind: it crossed the bottleneck all the same.
++    {
++        int arrivalOffset = sizeof(*packet) + ((packet->header & FLAG_EXTENSION) ? 4 : 0);
++        if (length >= arrivalOffset + (int)sizeof(NV_VIDEO_PACKET)) {
++            PNV_VIDEO_PACKET arrivalPacket = (PNV_VIDEO_PACKET)(((char*)packet) + arrivalOffset);
++            observeArrivalPacket(queue, LE32(arrivalPacket->frameIndex), length);
++        }
++    }
++
+     if (isBefore16(packet->sequenceNumber, queue->nextContiguousSequenceNumber)) {
+         // Reject packets behind our current buffer window
+         return RTPF_RET_REJECTED;
+diff --git a/src/RtpVideoQueue.h b/src/RtpVideoQueue.h
+index c9bce6f..7b343c3 100644
+--- a/src/RtpVideoQueue.h
++++ b/src/RtpVideoQueue.h
+@@ -47,6 +47,11 @@ typedef struct _RTP_VIDEO_QUEUE {
+     uint64_t lastOosFramePresentationTimestamp;
+     bool receivedOosData;
+ 
++    // Arrival of every packet of the most recent frame, whether or not it was needed to rebuild
++    // it. Reported in Frame Stats when the next frame starts arriving.
++    bool arrivalValid;
++    SS_FRAME_ARRIVAL arrival;
++
+     RTP_VIDEO_STATS stats; // the above values are short-lived, this tracks stats for the life of the queue
+ } RTP_VIDEO_QUEUE, *PRTP_VIDEO_QUEUE;
+ 
+diff --git a/src/Video.h b/src/Video.h
+index 737d23c..b971bd9 100644
+--- a/src/Video.h
++++ b/src/Video.h
+@@ -69,6 +69,25 @@ typedef struct _SS_FRAME_FEC_STATUS {
+     uint8_t multiFecBlockCount;
+ } SS_FRAME_FEC_STATUS, *PSS_FRAME_FEC_STATUS;
+ 
++// The arrival of one frame, as reported in the Frame Stats message. GameStream reserves that
++// message in every generation (packetTypes[IDX_FRAME_STATS], with its payload length) and no
++// client or host ever filled it; this is its content. From how much more spread out a frame's
++// packets arrived than they left, the host reads the width of the path even while the frames are
++// small, as in a menu.
++//
++// Times are the client's own microsecond clock truncated to 32 bits: the host only uses their
++// differences. On the wire each entry is 18 big-endian bytes, after a header with the count of
++// entries in its first byte and three reserved bytes.
++#define SS_FRAME_STATS_HEADER_SIZE 4
++#define SS_FRAME_STATS_ENTRY_SIZE 18
++typedef struct _SS_FRAME_ARRIVAL {
++    uint32_t frameIndex;
++    uint32_t firstPacketRecvTimeUs; // arrival of the first packet of the frame
++    uint32_t lastPacketRecvTimeUs;  // and of the last one
++    uint32_t bytesReceived;         // RTP bytes of every packet, parity and surplus included
++    uint16_t packetsReceived;
++} SS_FRAME_ARRIVAL, *PSS_FRAME_ARRIVAL;
++
+ // Fields are little-endian
+ #define SS_LTR_FRAME_ACK_PTYPE 0x0350
+ typedef struct _SS_LTR_FRAME_ACK {

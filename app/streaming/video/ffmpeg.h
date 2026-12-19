@@ -6,6 +6,7 @@
 
 #include "../bandwidth.h"
 #include "decoder.h"
+#include "streaming/beammenu.h"
 #include "ffmpeg-renderers/renderer.h"
 #include "ffmpeg-renderers/pacer/pacer.h"
 
@@ -55,6 +56,10 @@ private:
     void logVideoStats(VIDEO_STATS& stats, const char* title);
 
     void publishBeamStats(VIDEO_STATS& stats);
+
+    void logBeamSample(VIDEO_STATS& stats);
+
+    void checkBeamHealth(VIDEO_STATS& stats);
 
     void addVideoStats(VIDEO_STATS& src, VIDEO_STATS& dst);
 
@@ -116,6 +121,13 @@ private:
     int m_ConsecutiveFailedDecodes;
     Pacer* m_Pacer;
     BandwidthTracker m_BwTracker;
+    bool m_BeamSampleLog;        // BEAM_SAMPLE_LOG: one stats line a second for Test connection
+    uint64_t m_BeamWndBytes;     // video bytes in the current stats window
+    bool m_BeamCatchUp;          // BEAM_CATCHUP (default on): drop a backlog for a fresh IDR
+    bool m_BeamCatchingUp;       // frames are being dropped on purpose until the IDR
+    Uint32 m_BeamLastCatchUpMs;
+    BeamMenu::HealthState m_BeamHealth;
+    int m_BeamHealthShown;       // BeamMenu::Health on screen
     VIDEO_STATS m_ActiveWndVideoStats;
     VIDEO_STATS m_LastWndVideoStats;
     VIDEO_STATS m_GlobalVideoStats;
