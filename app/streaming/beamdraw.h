@@ -34,6 +34,15 @@ void applyBeamThemeEnv();
 // Anti-aliased filled rounded rectangle
 void fillRoundedRect(SDL_Surface* surface, SDL_Rect rect, float radius, SDL_Color color);
 
+// Soft drop shadow around a rounded rectangle (drawn before the card itself)
+void fillShadow(SDL_Surface* surface, SDL_Rect rect, float radius, float blur, int offsetY, float opacity);
+
+// Anti-aliased outline drawn inside a rounded rectangle
+void strokeRoundedRect(SDL_Surface* surface, SDL_FRect rect, float radius, float width, SDL_Color color);
+
+// Anti-aliased line with round caps
+void drawLine(SDL_Surface* surface, float x0, float y0, float x1, float y1, float width, SDL_Color color);
+
 // Background plus a border, keeping the background's translucency
 void fillRoundedPanel(SDL_Surface* surface, SDL_Rect rect, float radius, SDL_Color background, int borderWidth);
 
@@ -44,6 +53,15 @@ int drawText(SDL_Surface* surface, TTF_Font* font, const char* text, SDL_Color c
 
 // Opens the UI font (or the monospace one for numbers) at the given size
 TTF_Font* openFont(int pointSize, bool monospace = false);
+
+// The UI font's regular weight (openFont gives the medium one)
+TTF_Font* openRegularFont(int pointSize);
+
+// `color` with its alpha scaled by `opacity` (0..1)
+SDL_Color withAlpha(SDL_Color color, float opacity);
+
+// a + (b - a) * t per channel, alpha included
+SDL_Color mix(SDL_Color a, SDL_Color b, float t);
 
 SDL_Surface* createSurface(int width, int height);
 

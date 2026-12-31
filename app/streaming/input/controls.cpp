@@ -13,6 +13,8 @@
 #include "streaming/session.h"
 #include "streaming/beamdraw.h"
 #include "streaming/beammenu.h"
+#include "streaming/beampill.h"
+#include "streaming/beamlive.h"
 #include "streaming/beamnotice.h"
 #include "streaming/beamstats.h"
 
@@ -73,16 +75,21 @@ void SdlInputHandler::refreshControls()
 
 void SdlInputHandler::cleanupControls()
 {
-    if (m_ControlsFont != nullptr || m_ControlsSmallFont != nullptr) {
-        if (m_ControlsFont != nullptr) {
-            TTF_CloseFont(m_ControlsFont);
-            m_ControlsFont = nullptr;
-        }
-        if (m_ControlsSmallFont != nullptr) {
-            TTF_CloseFont(m_ControlsSmallFont);
-            m_ControlsSmallFont = nullptr;
-        }
+    if (m_ControlsAnimTimer != 0) {
+        SDL_RemoveTimer(m_ControlsAnimTimer);
+        m_ControlsAnimTimer = 0;
+    }
 
+    TTF_Font** fonts[] = { &m_ControlsFont, &m_ControlsBodyFont, &m_ControlsSmallFont, &m_ControlsTinyFont };
+    bool opened = false;
+    for (TTF_Font** font : fonts) {
+        if (*font != nullptr) {
+            TTF_CloseFont(*font);
+            *font = nullptr;
+            opened = true;
+        }
+    }
+    if (opened) {
         // Balances the TTF_Init() in renderControls()
         TTF_Quit();
     }
@@ -110,32 +117,65 @@ int SdlInputHandler::controlsHitTest(int windowX, int windowY)
         return ControlsItemNone;
     }
 
-    // Same notice size as the last drawing, so the pill sits where it was drawn
-    BeamMenu::Layout layout = BeamMenu::computeLayout(m_ControlsMenuOpen, m_ControlsScale, m_ControlsScreens,
-                                                      m_ControlsNoticeWidth, m_ControlsNoticeHeight);
-    return BeamMenu::hitTest(layout, m_ControlsMenuOpen, m_ControlsPillHidden, x, y);
+    // The layout as last drawn, so hits land where things are on screen
+    return BeamMenu::hitTest(m_ControlsLayout, m_ControlsMenuOpen, m_ControlsPillHidden, x, y);
+}
+
+bool SdlInputHandler::viewportPixels(int* width, float* pixelsPerPoint)
+{
+    int points, h, pixels;
+    SDL_GetWindowSize(m_Window, &points, &h);
+    SDL_GetWindowSizeInPixels(m_Window, &pixels, &h);
+    if (points <= 0 || pixels <= 0) {
+        return false;
+    }
+    *width = pixels;
+    *pixelsPerPoint = (float)pixels / points;
+    return true;
+}
+
+void SdlInputHandler::setControlsHostName(const char* name)
+{
+    SDL_strlcpy(m_ControlsHostName, name != nullptr && name[0] != 0 ? name : "Beam", sizeof(m_ControlsHostName));
 }
 
 bool SdlInputHandler::handleControlsButtonEvent(SDL_MouseButtonEvent* event)
 {
-    if (!controlsAcceptPointer()) {
+    bool pillPressed = m_ControlsPressedItem == ControlsItemPill;
+
+    // A press on the pill owns the button until it's released, wherever that is
+    if (!controlsAcceptPointer() && !pillPressed) {
         return false;
     }
 
     int hit = controlsHitTest(event->x, event->y);
 
+    if (event->button == SDL_BUTTON_LEFT && event->state == SDL_RELEASED && m_PillDragging) {
+        m_PillDragging = false;
+        m_ControlsPressedItem = ControlsItemNone;
+        // Beam keeps the spot for next time
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "BEAM-PILL-POSITION %.4f", m_PillPosition);
+        updateControlsLit();
+        renderControls();
+        return true;
+    }
+
     if (!m_ControlsMenuOpen) {
-        if (hit != ControlsItemPill) {
+        if (hit != ControlsItemPill && !pillPressed) {
             return false;
         }
 
         if (event->button == SDL_BUTTON_LEFT) {
             if (event->state == SDL_PRESSED) {
                 m_ControlsPressedItem = ControlsItemPill;
+                m_PillPressX = event->x;
+                m_PillDragStart = m_PillPosition;
             }
-            else if (m_ControlsPressedItem == ControlsItemPill) {
+            else {
                 m_ControlsPressedItem = ControlsItemNone;
-                setControlsMenuOpen(true);
+                if (hit == ControlsItemPill) {
+                    setControlsMenuOpen(true);
+                }
             }
         }
 
@@ -146,6 +186,10 @@ bool SdlInputHandler::handleControlsButtonEvent(SDL_MouseButtonEvent* event)
     // While the menu is open, it owns all clicks
     if (event->state == SDL_PRESSED) {
         m_ControlsPressedItem = hit;
+        if (hit == ControlsItemPill && event->button == SDL_BUTTON_LEFT) {
+            m_PillPressX = event->x;
+            m_PillDragStart = m_PillPosition;
+        }
         return true;
     }
 
@@ -160,6 +204,10 @@ bool SdlInputHandler::handleControlsButtonEvent(SDL_MouseButtonEvent* event)
         // Clicking the pill again or anywhere outside the menu dismisses it
         setControlsMenuOpen(false);
     }
+    else if (hit >= BeamMenu::HitStatsChoice) {
+        setStatsLevel(hit - BeamMenu::HitStatsChoice);
+        renderControls();
+    }
     else if (hit >= k_ScreenChipBase) {
         // Keep the menu open so the new screen can be seen behind it
         switchHostScreen(hit - k_ScreenChipBase);
@@ -170,8 +218,10 @@ bool SdlInputHandler::handleControlsButtonEvent(SDL_MouseButtonEvent* event)
         renderControls();
     }
     else if (hit == ControlsItemImmersion) {
-        toggleImmersion();
-        renderControls();
+        if (m_SpecialKeyCombos[KeyComboToggleKeyboardGrab].enabled) {
+            toggleImmersion();
+            renderControls();
+        }
     }
     else if (hit == ControlsItemLocalCursor) {
         m_LocalCursor = !m_LocalCursor;
@@ -180,20 +230,10 @@ bool SdlInputHandler::handleControlsButtonEvent(SDL_MouseButtonEvent* event)
         renderControls();
     }
     else if (hit == ControlsItemStats) {
-        // Cycle Off → Basic → Standard → Advanced → Off, keeping the menu open
+        // Off → Basic → Standard → Advanced → Off
         Overlay::OverlayManager& overlays = Session::get()->getOverlayManager();
-        if (!overlays.isOverlayEnabled(Overlay::OverlayDebug)) {
-            BeamStats::setLevel(BeamStats::LevelBasic);
-            overlays.setOverlayState(Overlay::OverlayDebug, true);
-            BeamStats::refresh();
-        }
-        else if (BeamStats::level() < BeamStats::LevelAdvanced) {
-            BeamStats::setLevel(BeamStats::level() + 1);
-            BeamStats::refresh();
-        }
-        else {
-            overlays.setOverlayState(Overlay::OverlayDebug, false);
-        }
+        int level = overlays.isOverlayEnabled(Overlay::OverlayDebug) ? BeamStats::level() : 0;
+        setStatsLevel((level + 1) % BeamMenu::StatsChoices);
         renderControls();
     }
     else if (hit >= 0 && comboForItem(hit) != KeyComboMax) {
@@ -210,8 +250,43 @@ bool SdlInputHandler::handleControlsButtonEvent(SDL_MouseButtonEvent* event)
     return true;
 }
 
+void SdlInputHandler::setStatsLevel(int level)
+{
+    Overlay::OverlayManager& overlays = Session::get()->getOverlayManager();
+    if (level <= 0) {
+        overlays.setOverlayState(Overlay::OverlayDebug, false);
+        return;
+    }
+    BeamStats::setLevel(SDL_min(level, (int)BeamStats::LevelAdvanced));
+    if (!overlays.isOverlayEnabled(Overlay::OverlayDebug)) {
+        overlays.setOverlayState(Overlay::OverlayDebug, true);
+    }
+    BeamStats::refresh();
+}
+
 void SdlInputHandler::handleControlsMotionEvent(int windowX, int windowY)
 {
+    if (m_ControlsPressedItem == ControlsItemPill) {
+        int viewportWidth;
+        float ratio;
+        if (viewportPixels(&viewportWidth, &ratio)) {
+            int dx = (int)((windowX - m_PillPressX) * ratio);
+            // A few pixels of slack, so a click with a shaky hand still opens the menu
+            if (!m_PillDragging && SDL_abs(dx) >= (int)(5 * m_ControlsScale)) {
+                m_PillDragging = true;
+                updateControlsLit();
+            }
+            if (m_PillDragging) {
+                float position = BeamMenu::draggedPosition(m_PillDragStart, dx, viewportWidth);
+                if ((int)(position * viewportWidth) != (int)(m_PillPosition * viewportWidth)) {
+                    m_PillPosition = position;
+                    renderControls();
+                }
+                return;
+            }
+        }
+    }
+
     int hit = controlsAcceptPointer() ? controlsHitTest(windowX, windowY) : (int)ControlsItemNone;
     if (hit == ControlsItemPanel) {
         hit = ControlsItemNone;
@@ -219,6 +294,7 @@ void SdlInputHandler::handleControlsMotionEvent(int windowX, int windowY)
 
     if (hit != m_ControlsHoveredItem) {
         m_ControlsHoveredItem = hit;
+        updateControlsLit();
         renderControls();
     }
 
@@ -226,6 +302,61 @@ void SdlInputHandler::handleControlsMotionEvent(int windowX, int windowY)
     if (pointerOver != m_ControlsPointerOver) {
         m_ControlsPointerOver = pointerOver;
         updateControlsCursor();
+    }
+}
+
+void SdlInputHandler::updateControlsLit()
+{
+    bool lit = m_ControlsMenuOpen || m_PillDragging || m_ControlsHoveredItem == ControlsItemPill;
+    Uint32 now = SDL_GetTicks();
+    if (m_ControlsLitAnim.to != (lit ? 1.0f : 0.0f)) {
+        BeamMenu::tweenTo(m_ControlsLitAnim, lit ? 1.0f : 0.0f, now, lit ? 150 : 220);
+        scheduleControlsAnimation();
+    }
+}
+
+namespace {
+
+Uint32 SDLCALL animationTimerCallback(Uint32, void*)
+{
+    SDL_Event event = {};
+    event.type = SDL_USEREVENT;
+    event.user.code = SDL_CODE_BEAM_ANIMATE;
+    SDL_PushEvent(&event);
+    return 0;
+}
+
+}
+
+void SdlInputHandler::scheduleControlsAnimation()
+{
+    if (m_ControlsAnimTimer == 0) {
+        // About one frame at 60 Hz; each step schedules the next while it runs
+        m_ControlsAnimTimer = SDL_AddTimer(15, animationTimerCallback, nullptr);
+    }
+}
+
+void SdlInputHandler::stepControlsAnimation()
+{
+    m_ControlsAnimTimer = 0;
+    renderControls();
+    Uint32 now = SDL_GetTicks();
+    if (BeamMenu::tweenRunning(m_ControlsOpenAnim, now) || BeamMenu::tweenRunning(m_ControlsLitAnim, now)) {
+        scheduleControlsAnimation();
+    }
+}
+
+void SdlInputHandler::onLiveStatus()
+{
+    BeamLive::Info status;
+    if (!BeamLive::current(&status)) {
+        return;
+    }
+    // The idle tab only shows health; the pill and panel show the numbers too
+    bool showing = m_ControlsMenuOpen || m_ControlsLitAnim.to > 0;
+    if (showing || status.health != m_ControlsHealthShown) {
+        m_ControlsHealthShown = status.health;
+        renderControls();
     }
 }
 
@@ -281,6 +412,9 @@ void SdlInputHandler::setControlsMenuOpen(bool open)
     m_ControlsMenuOpen = open;
     m_ControlsPressedItem = ControlsItemNone;
     m_ControlsHoveredItem = ControlsItemNone;
+    BeamMenu::tweenTo(m_ControlsOpenAnim, open ? 1.0f : 0.0f, SDL_GetTicks(), open ? 280 : 180);
+    updateControlsLit();
+    scheduleControlsAnimation();
     renderControls();
     updateControlsCursor();
 }
@@ -288,161 +422,91 @@ void SdlInputHandler::setControlsMenuOpen(bool open)
 void SdlInputHandler::renderControls()
 {
     Overlay::OverlayManager& overlayManager = Session::get()->getOverlayManager();
+    Uint32 now = SDL_GetTicks();
+    float open = BeamMenu::tweenValue(m_ControlsOpenAnim, now);
+    float lit = BeamMenu::tweenValue(m_ControlsLitAnim, now);
 
     BeamNotice::Notice notice;
     bool hasNotice = m_ControlsVisible && BeamNotice::current(&notice);
 
-    if (!m_ControlsVisible || (m_ControlsPillHidden && !m_ControlsMenuOpen && !hasNotice)) {
-        m_ControlsNoticeWidth = m_ControlsNoticeHeight = 0;
+    if (!m_ControlsVisible || (m_ControlsPillHidden && !m_ControlsMenuOpen && open <= 0 && !hasNotice)) {
+        SDL_zero(m_ControlsLayout);
         overlayManager.updateOverlaySurface(Overlay::OverlayControls, nullptr);
         return;
     }
 
-    auto px = [this](float v) { return (int)(v * m_ControlsScale + 0.5f); };
-
-    if (m_ControlsFont == nullptr && m_ControlsSmallFont == nullptr) {
+    if (m_ControlsFont == nullptr && m_ControlsBodyFont == nullptr) {
         if (TTF_Init() != 0) {
             SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
                         "TTF_Init() failed: %s",
                         TTF_GetError());
             return;
         }
-        m_ControlsFont = openFont(px(14));
-        m_ControlsSmallFont = openFont(px(11));
-        if (m_ControlsFont == nullptr && m_ControlsSmallFont == nullptr) {
-            TTF_Quit();
+        auto pt = [this](int size) { return (int)(size * m_ControlsScale + 0.5f); };
+        m_ControlsFont = openFont(pt(14));
+        m_ControlsBodyFont = openRegularFont(pt(14));
+        m_ControlsSmallFont = openRegularFont(pt(12));
+        m_ControlsTinyFont = openFont(pt(11));
+        if (m_ControlsFont == nullptr && m_ControlsBodyFont == nullptr) {
+            cleanupControls();
+            return;
         }
     }
 
-    // Notice card: a title line and an optional detail line, sized to the text
-    m_ControlsNoticeWidth = m_ControlsNoticeHeight = 0;
-    if (hasNotice && !m_ControlsMenuOpen && m_ControlsFont != nullptr) {
-        int titleW = 0, detailW = 0, h;
-        TTF_SizeUTF8(m_ControlsFont, notice.title, &titleW, &h);
-        if (notice.detail[0] != 0 && m_ControlsSmallFont != nullptr) {
-            TTF_SizeUTF8(m_ControlsSmallFont, notice.detail, &detailW, &h);
-        }
-        m_ControlsNoticeWidth = SDL_min(px(560), SDL_max(titleW, detailW) + px(40));
-        m_ControlsNoticeHeight = notice.detail[0] != 0 ? px(54) : px(36);
+    BeamLive::Info live;
+    bool haveLive = BeamLive::current(&live);
+
+    BeamPill::View view = {};
+    view.scale = m_ControlsScale;
+    view.pillHidden = m_ControlsPillHidden;
+    view.hovered = m_ControlsHoveredItem;
+    view.dragging = m_PillDragging;
+    view.open = open;
+    view.lit = lit;
+    view.hostName = m_ControlsHostName;
+    view.pingMs = haveLive ? live.pingMs : -1;
+    view.health = haveLive ? live.health : BeamMenu::HealthOk;
+    view.haveStats = haveLive && live.videoHeight > 0;
+    view.videoHeight = live.videoHeight;
+    view.fps = live.fps;
+    view.codec = live.codec;
+    view.mbps = live.mbps;
+    view.fullScreen = (SDL_GetWindowFlags(m_Window) & SDL_WINDOW_FULLSCREEN) != 0;
+    view.localCursor = m_LocalCursor;
+    view.immersion = isImmersionOn();
+    view.pasting = isPasting();
+    view.captured = isCaptureActive() || m_ControlsRestoreCapture;
+    view.statsLevel = overlayManager.isOverlayEnabled(Overlay::OverlayDebug) ? BeamStats::level() : 0;
+    view.screens = m_ControlsScreens;
+    view.currentScreen = m_ControlsScreen;
+    for (int i = 0; i < ControlsItemMax; i++) {
+        KeyCombo combo = comboForItem(i);
+        view.enabled[i] = combo == KeyComboMax || m_SpecialKeyCombos[combo].enabled;
     }
+    // Without a desktop environment system keys are always captured
+    view.enabled[ControlsItemImmersion] = m_SpecialKeyCombos[KeyComboToggleKeyboardGrab].enabled;
+    view.notice = hasNotice;
+    view.noticeWarning = hasNotice && notice.level == BeamNotice::LevelWarning;
+    view.noticeTitle = hasNotice ? notice.title : "";
+    view.noticeDetail = hasNotice ? notice.detail : "";
 
-    BeamMenu::Layout layout = BeamMenu::computeLayout(m_ControlsMenuOpen, m_ControlsScale, m_ControlsScreens,
-                                                      m_ControlsNoticeWidth, m_ControlsNoticeHeight);
-    SDL_Surface* surface = SDL_CreateRGBSurfaceWithFormat(0, layout.width, layout.height, 32, SDL_PIXELFORMAT_ARGB8888);
-    if (surface == nullptr) {
-        return;
+    BeamPill::Fonts fonts = { m_ControlsFont, m_ControlsBodyFont, m_ControlsSmallFont, m_ControlsTinyFont };
+    BeamMenu::LayoutInput input = {};
+    BeamPill::measure(view, fonts, &input);
+    float ratio;
+    if (!viewportPixels(&input.viewportWidth, &ratio)) {
+        input.viewportWidth = 0;
     }
-    SDL_FillRect(surface, nullptr, 0);
-
-    bool pillLit = m_ControlsMenuOpen || m_ControlsHoveredItem == ControlsItemPill;
-    bool pillActive = pillLit;
-
-    if (!m_ControlsPillHidden && !pillActive) {
-        // Idle: slim handle centered on the top edge
-        SDL_Rect handle = { layout.pill.x + (layout.pill.w - px(44)) / 2, px(3), px(44), SDL_max(3, px(5)) };
-        SDL_Rect backing = { handle.x - px(2), handle.y - px(2), handle.w + px(4), handle.h + px(4) };
-        fillRoundedRect(surface, backing, backing.h / 2.0f, k_HandleBacking);
-        fillRoundedRect(surface, handle, handle.h / 2.0f, k_Handle);
+    input.position = m_PillPosition;
+    // Laid out open until the panel has finished closing
+    input.menuOpen = m_ControlsMenuOpen || open > 0;
+    if (input.menuOpen) {
+        input.noticeWidth = input.noticeHeight = 0;
     }
+    m_ControlsLayout = BeamMenu::computeLayout(input);
 
-    // Pill: hamburger glyph and label
-    if (!m_ControlsPillHidden && pillActive) {
-        fillRoundedPanel(surface, layout.pill, layout.pill.h / 2.0f, k_PillBackground, 1);
-
-        int iconX = layout.pill.x + px(16);
-        int iconY = layout.pill.y + layout.pill.h / 2 - px(5);
-        for (int i = 0; i < 3; i++) {
-            fillRoundedRect(surface, { iconX, iconY + i * px(4) + (i > 0 ? px(0.5f) : 0), px(14), SDL_max(2, px(2)) },
-                            px(1), pillLit ? k_Accent : k_Text);
-        }
-        drawText(surface, m_ControlsFont, "Beam", pillLit ? k_Accent : k_Text,
-                 iconX + px(22), layout.pill.y, layout.pill.h, -1);
-    }
-
-    if (m_ControlsMenuOpen) {
-        bool captured = isCaptureActive() || m_ControlsRestoreCapture;
-        bool fullScreen = (SDL_GetWindowFlags(m_Window) & SDL_WINDOW_FULLSCREEN) != 0;
-        bool stats = Session::get()->getOverlayManager().isOverlayEnabled(Overlay::OverlayDebug);
-
-        struct { const char* label; const char* value; } items[ControlsItemMax] = {
-            { "Instant cursor", m_LocalCursor ? "On" : "Off" },
-            { "Fullscreen", fullScreen ? "On" : "Off" },
-            { "Full immersion", isImmersionOn() ? "On" : "Off" },
-            { "Screen", nullptr },
-            { "Performance stats", stats ? BeamStats::levelName(BeamStats::level()) : "Off" },
-            { isPasting() ? "Stop pasting" : "Paste clipboard", nullptr },
-            { captured ? "Release mouse" : "Capture mouse", nullptr },
-            { "Minimize", nullptr },
-            { "Disconnect", nullptr },
-        };
-
-        fillRoundedPanel(surface, layout.panel, px(12), k_PanelBackground, 1);
-
-        for (int i = 0; i < ControlsItemMax; i++) {
-            const SDL_Rect& row = layout.rows[i];
-            KeyCombo combo = comboForItem(i);
-            bool enabled = combo == KeyComboMax || m_SpecialKeyCombos[combo].enabled;
-            if (i == ControlsItemImmersion) {
-                // Without a desktop environment system keys are always captured
-                enabled = m_SpecialKeyCombos[KeyComboToggleKeyboardGrab].enabled;
-            }
-
-            if (i == ControlsItemDisconnect) {
-                SDL_Rect divider = { layout.panel.x + px(14), row.y - px(5), layout.panel.w - px(28), SDL_max(1, px(1)) };
-                SDL_FillRect(surface, &divider, SDL_MapRGBA(surface->format, k_Border.r, k_Border.g, k_Border.b, k_Border.a));
-            }
-
-            bool hovered = i == m_ControlsHoveredItem ||
-                    (i == ControlsItemScreen && m_ControlsHoveredItem >= k_ScreenChipBase);
-            if (enabled && hovered) {
-                fillRoundedRect(surface, row, px(7), k_RowHover);
-                fillRoundedRect(surface, { row.x + px(4), row.y + px(9), px(3), row.h - px(18) }, px(1.5f),
-                                i == ControlsItemDisconnect ? k_Danger : k_Accent);
-            }
-
-            SDL_Color labelColor = !enabled ? k_TextDim : (i == ControlsItemDisconnect ? k_Danger : k_Text);
-            drawText(surface, m_ControlsFont, items[i].label, labelColor, row.x + px(16), row.y, row.h, -1);
-            drawText(surface, m_ControlsFont, items[i].value, enabled ? k_Accent : k_TextDim,
-                     row.x + row.w - px(12), row.y, row.h, 1);
-        }
-
-        for (int i = 0; i < m_ControlsScreens; i++) {
-            const SDL_Rect& chip = layout.screenChips[i];
-            bool current = i == m_ControlsScreen;
-            bool chipHovered = m_ControlsHoveredItem == k_ScreenChipBase + i;
-            if (current) {
-                fillRoundedRect(surface, chip, px(6), k_Accent);
-            }
-            else {
-                fillRoundedRect(surface, chip, px(6), chipHovered ? k_Accent : k_Border);
-                fillRoundedRect(surface, { chip.x + 1, chip.y + 1, chip.w - 2, chip.h - 2 }, px(6) - 1,
-                                chipHovered ? k_RowHover : k_PanelBackground);
-            }
-            char number[4];
-            SDL_snprintf(number, sizeof(number), "%d", i + 1);
-            drawText(surface, m_ControlsFont, number, current ? k_OnAccent : (chipHovered ? k_Accent : k_Text),
-                     chip.x + chip.w / 2, chip.y, chip.h, 0);
-        }
-
-        drawText(surface, m_ControlsSmallFont, "Ctrl+Alt+Shift+B toggles this menu", k_TextDim,
-                 layout.panel.x + layout.panel.w / 2, layout.footerY, px(18), 0);
-    }
-
-    if (layout.notice.w > 0) {
-        const SDL_Rect& card = layout.notice;
-        SDL_Color mark = notice.level == BeamNotice::LevelWarning ? k_Warning : k_Accent;
-        fillRoundedPanel(surface, card, px(10), k_PanelBackground, 1);
-        fillRoundedRect(surface, { card.x + px(8), card.y + px(9), px(3), card.h - px(18) }, px(1.5f), mark);
-        if (notice.detail[0] != 0) {
-            drawText(surface, m_ControlsFont, notice.title, k_Text, card.x + px(20), card.y + px(7), px(22), -1);
-            drawText(surface, m_ControlsSmallFont, notice.detail, k_TextDim, card.x + px(20), card.y + px(28), px(18), -1);
-        }
-        else {
-            drawText(surface, m_ControlsFont, notice.title, k_Text, card.x + px(20), card.y, card.h, -1);
-        }
-    }
-
-    overlayManager.updateOverlaySurface(Overlay::OverlayControls, surface);
+    overlayManager.setOverlayOriginX(Overlay::OverlayControls, m_ControlsLayout.centred ? -1 : m_ControlsLayout.originX);
+    overlayManager.updateOverlaySurface(Overlay::OverlayControls, BeamPill::render(view, fonts, m_ControlsLayout));
 }
 
 SdlInputHandler::KeyCombo SdlInputHandler::comboForItem(int item)
@@ -472,7 +536,7 @@ void SdlInputHandler::toggleImmersion()
     bool fullScreen = (SDL_GetWindowFlags(m_Window) & SDL_WINDOW_FULLSCREEN) != 0;
     m_CaptureSystemKeysMode = (StreamingPreferences::CaptureSysKeysMode)
             BeamMenu::toggledCaptureMode(m_CaptureSystemKeysMode, fullScreen);
-    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "Beam: full immersion %s",
+    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "Beam: send shortcuts to PC %s",
                 m_CaptureSystemKeysMode == StreamingPreferences::CSK_ALWAYS ? "on" : "off");
     updateKeyboardGrabState();
 }

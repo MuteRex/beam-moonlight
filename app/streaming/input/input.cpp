@@ -151,13 +151,28 @@ SdlInputHandler::SdlInputHandler(StreamingPreferences& prefs, int streamWidth, i
     m_ControlsPressedItem = ControlsItemNone;
     m_ControlsScale = 1.0f;
     m_ControlsFont = nullptr;
+    m_ControlsBodyFont = nullptr;
     m_ControlsSmallFont = nullptr;
+    m_ControlsTinyFont = nullptr;
+    SDL_zero(m_ControlsLayout);
+    SDL_zero(m_ControlsOpenAnim);
+    SDL_zero(m_ControlsLitAnim);
+    m_ControlsAnimTimer = 0;
+    {
+        bool ok = false;
+        float position = qEnvironmentVariable("BEAM_PILL_POSITION").toFloat(&ok);
+        m_PillPosition = ok && position >= 0.0f && position <= 1.0f ? position : 0.5f;
+    }
+    m_PillDragging = false;
+    m_PillPressX = 0;
+    m_PillDragStart = m_PillPosition;
+    m_ControlsHealthShown = BeamMenu::HealthOk;
+    SDL_strlcpy(m_ControlsHostName, "Beam", sizeof(m_ControlsHostName));
     bool screensSet = false;
     int screens = qEnvironmentVariableIntValue("BEAM_SCREENS", &screensSet);
     m_ControlsScreens = screensSet ? SDL_max(1, SDL_min(k_ControlsMaxScreens, screens)) : 2;
     m_ControlsScreen = 0;
     m_ScrollRemainderX = m_ScrollRemainderY = 0;
-    m_ControlsNoticeWidth = m_ControlsNoticeHeight = 0;
     m_LocalKeys = BeamMenu::parseKeyList(qgetenv("BEAM_LOCAL_KEYS").constData());
     m_HintedRelative = false;
     m_LocalCursor = qEnvironmentVariableIntValue("BEAM_LOCAL_CURSOR") != 0;
@@ -402,7 +417,7 @@ void SdlInputHandler::setCaptureActive(bool active)
         if (!m_AbsoluteMouseMode && !m_HintedRelative && m_ControlsVisible) {
             m_HintedRelative = true;
             BeamNotice::show(BeamNotice::SourceHint, BeamNotice::LevelInfo, "Mouse locked to the game",
-                             "Ctrl+Alt+Shift+B opens the Beam menu  \u00b7  Ctrl+Alt+Shift+Z frees the mouse", 6000);
+                             "Ctrl+Alt+Shift+Z frees it. Ctrl+Alt+Shift+B opens the Beam menu.", 6000);
         }
 
         // If we're in relative mode, try to activate SDL's relative mouse mode

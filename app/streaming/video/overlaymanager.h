@@ -52,6 +52,10 @@ public:
     SDL_Rect placeTopCenterOverlay(OverlayType type, int surfaceWidth, int surfaceHeight,
                                    int viewportWidth, int viewportHeight);
 
+    // Beam: where the overlay's left edge goes in the viewport for
+    // placeTopCenterOverlay(); -1 (the default) centres it
+    void setOverlayOriginX(OverlayType type, int x);
+
     // Beam: maps window coordinates into the overlay's surface coordinates.
     // Returns false if the point is outside the last drawn overlay rect.
     bool windowPointToOverlay(OverlayType type, int windowX, int windowY,
@@ -76,6 +80,7 @@ private:
         SDL_Rect placedRect;
         int placedViewportWidth;
         int placedViewportHeight;
+        int originX;
     } m_Overlays[OverlayMax];
     SDL_SpinLock m_PlacementLock;
     SDL_mutex* m_CustomSurfaceLock;

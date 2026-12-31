@@ -111,6 +111,13 @@ const char* const k_FontCandidates[] = {
     "/usr/share/fonts/TTF/DejaVuSans.ttf",
 };
 
+const char* const k_RegularFontCandidates[] = {
+    "/usr/share/fonts/truetype/ubuntu/Ubuntu-R.ttf",
+    "/usr/share/fonts/opentype/cantarell/Cantarell-VF.otf",
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+    "/usr/share/fonts/TTF/DejaVuSans.ttf",
+};
+
 const char* const k_MonoFontCandidates[] = {
     "/usr/share/fonts/truetype/ubuntu/UbuntuMono-B.ttf",
     "/usr/share/fonts/truetype/ubuntu/UbuntuSansMono[wght].ttf",
@@ -166,6 +173,91 @@ void fillRoundedRect(SDL_Surface* surface, SDL_Rect rect, float radius, SDL_Colo
     }
 }
 
+namespace {
+
+// Signed distance from a point to a rounded box (negative inside)
+float roundedBoxDistance(float px, float py, float x, float y, float w, float h, float radius)
+{
+    float hw = w / 2.0f, hh = h / 2.0f;
+    radius = SDL_min(radius, SDL_min(hw, hh));
+    float qx = SDL_fabsf(px - (x + hw)) - (hw - radius);
+    float qy = SDL_fabsf(py - (y + hh)) - (hh - radius);
+    float ox = SDL_max(qx, 0.0f), oy = SDL_max(qy, 0.0f);
+    return SDL_sqrtf(ox * ox + oy * oy) + SDL_min(SDL_max(qx, qy), 0.0f) - radius;
+}
+
+float clamp01(float v)
+{
+    return SDL_max(0.0f, SDL_min(1.0f, v));
+}
+
+}
+
+void fillShadow(SDL_Surface* surface, SDL_Rect rect, float radius, float blur, int offsetY, float opacity)
+{
+    int reach = (int)SDL_ceilf(blur);
+    int y0 = SDL_max(0, rect.y + offsetY - reach), y1 = SDL_min(surface->h, rect.y + offsetY + rect.h + reach);
+    int x0 = SDL_max(0, rect.x - reach), x1 = SDL_min(surface->w, rect.x + rect.w + reach);
+    SDL_Color black = { 0, 0, 0, 255 };
+    for (int y = y0; y < y1; y++) {
+        for (int x = x0; x < x1; x++) {
+            if (roundedBoxDistance(x + 0.5f, y + 0.5f, (float)rect.x, (float)rect.y,
+                                   (float)rect.w, (float)rect.h, radius) < -1.0f) {
+                continue;   // under the card itself
+            }
+            float d = roundedBoxDistance(x + 0.5f, y + 0.5f, (float)rect.x, (float)(rect.y + offsetY),
+                                         (float)rect.w, (float)rect.h, radius);
+            // Smooth falloff, roughly a gaussian's tail
+            float t = clamp01(1.0f - SDL_max(0.0f, d + 1.0f) / blur);
+            blendPixel(surface, x, y, black, opacity * t * t);
+        }
+    }
+}
+
+void strokeRoundedRect(SDL_Surface* surface, SDL_FRect rect, float radius, float width, SDL_Color color)
+{
+    int y0 = SDL_max(0, (int)rect.y - 1), y1 = SDL_min(surface->h, (int)SDL_ceilf(rect.y + rect.h) + 1);
+    int x0 = SDL_max(0, (int)rect.x - 1), x1 = SDL_min(surface->w, (int)SDL_ceilf(rect.x + rect.w) + 1);
+    for (int y = y0; y < y1; y++) {
+        for (int x = x0; x < x1; x++) {
+            float d = roundedBoxDistance(x + 0.5f, y + 0.5f, rect.x, rect.y, rect.w, rect.h, radius);
+            float coverage = clamp01(0.5f - d) * clamp01(0.5f + d + width);
+            blendPixel(surface, x, y, color, coverage);
+        }
+    }
+}
+
+void drawLine(SDL_Surface* surface, float x0, float y0, float x1, float y1, float width, SDL_Color color)
+{
+    float r = width / 2.0f;
+    int bx0 = SDL_max(0, (int)(SDL_min(x0, x1) - r) - 1), bx1 = SDL_min(surface->w, (int)(SDL_max(x0, x1) + r) + 2);
+    int by0 = SDL_max(0, (int)(SDL_min(y0, y1) - r) - 1), by1 = SDL_min(surface->h, (int)(SDL_max(y0, y1) + r) + 2);
+    float dx = x1 - x0, dy = y1 - y0;
+    float len2 = dx * dx + dy * dy;
+    for (int y = by0; y < by1; y++) {
+        for (int x = bx0; x < bx1; x++) {
+            float px = x + 0.5f - x0, py = y + 0.5f - y0;
+            float t = len2 > 0 ? clamp01((px * dx + py * dy) / len2) : 0.0f;
+            float ex = px - t * dx, ey = py - t * dy;
+            float d = SDL_sqrtf(ex * ex + ey * ey) - r;
+            blendPixel(surface, x, y, color, clamp01(0.5f - d));
+        }
+    }
+}
+
+SDL_Color withAlpha(SDL_Color color, float opacity)
+{
+    color.a = (Uint8)(color.a * clamp01(opacity) + 0.5f);
+    return color;
+}
+
+SDL_Color mix(SDL_Color a, SDL_Color b, float t)
+{
+    t = clamp01(t);
+    return { (Uint8)(a.r + (b.r - a.r) * t + 0.5f), (Uint8)(a.g + (b.g - a.g) * t + 0.5f),
+             (Uint8)(a.b + (b.b - a.b) * t + 0.5f), (Uint8)(a.a + (b.a - a.a) * t + 0.5f) };
+}
+
 // Background plus a 1px border
 void fillRoundedPanel(SDL_Surface* surface, SDL_Rect rect, float radius, SDL_Color background, int borderWidth)
 {
@@ -194,7 +286,10 @@ int drawText(SDL_Surface* surface, TTF_Font* font, const char* text, SDL_Color c
         return 0;
     }
 
-    SDL_Surface* textSurface = TTF_RenderUTF8_Blended(font, text, color);
+    // Alpha goes on the finished text, so faded text fades evenly
+    SDL_Color opaque = color;
+    opaque.a = 255;
+    SDL_Surface* textSurface = TTF_RenderUTF8_Blended(font, text, opaque);
     if (textSurface == nullptr) {
         return 0;
     }
@@ -209,6 +304,7 @@ int drawText(SDL_Surface* surface, TTF_Font* font, const char* text, SDL_Color c
 
     SDL_Rect dst = { x, bandY + (bandHeight - textSurface->h) / 2, textSurface->w, textSurface->h };
     SDL_SetSurfaceBlendMode(textSurface, SDL_BLENDMODE_BLEND);
+    SDL_SetSurfaceAlphaMod(textSurface, color.a);
     SDL_BlitSurface(textSurface, nullptr, surface, &dst);
     SDL_FreeSurface(textSurface);
     return width;
@@ -227,6 +323,17 @@ TTF_Font* openFont(int pointSize, bool monospace)
                 "No font found for Beam controls overlay: %s",
                 TTF_GetError());
     return nullptr;
+}
+
+TTF_Font* openRegularFont(int pointSize)
+{
+    for (const char* path : k_RegularFontCandidates) {
+        TTF_Font* font = TTF_OpenFont(path, pointSize);
+        if (font != nullptr) {
+            return font;
+        }
+    }
+    return openFont(pointSize);
 }
 
 SDL_Surface* createSurface(int width, int height)

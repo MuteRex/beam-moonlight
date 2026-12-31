@@ -10,6 +10,9 @@ OverlayManager::OverlayManager() :
     m_FontData(Path::readDataFile("ModeSeven.ttf"))
 {
     memset(m_Overlays, 0, sizeof(m_Overlays));
+    for (auto& overlay : m_Overlays) {
+        overlay.originX = -1;
+    }
 
     m_Overlays[OverlayType::OverlayDebug].color = {0xD0, 0xD0, 0x00, 0xFF};
     m_Overlays[OverlayType::OverlayDebug].fontSize = 20;
@@ -186,19 +189,28 @@ void OverlayManager::updateOverlaySurface(OverlayType type, SDL_Surface* surface
 SDL_Rect OverlayManager::placeTopCenterOverlay(OverlayType type, int surfaceWidth, int surfaceHeight,
                                                int viewportWidth, int viewportHeight)
 {
+    SDL_AtomicLock(&m_PlacementLock);
+    int originX = m_Overlays[type].originX;
     SDL_Rect rect;
-    rect.x = SDL_max(0, (viewportWidth - surfaceWidth) / 2);
+    rect.x = originX >= 0 ? SDL_max(0, SDL_min(originX, viewportWidth - surfaceWidth))
+                          : SDL_max(0, (viewportWidth - surfaceWidth) / 2);
     rect.y = 0;
     rect.w = surfaceWidth;
     rect.h = surfaceHeight;
 
-    SDL_AtomicLock(&m_PlacementLock);
     m_Overlays[type].placedRect = rect;
     m_Overlays[type].placedViewportWidth = viewportWidth;
     m_Overlays[type].placedViewportHeight = viewportHeight;
     SDL_AtomicUnlock(&m_PlacementLock);
 
     return rect;
+}
+
+void OverlayManager::setOverlayOriginX(OverlayType type, int x)
+{
+    SDL_AtomicLock(&m_PlacementLock);
+    m_Overlays[type].originX = x;
+    SDL_AtomicUnlock(&m_PlacementLock);
 }
 
 bool OverlayManager::windowPointToOverlay(OverlayType type, int windowX, int windowY,

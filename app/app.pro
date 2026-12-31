@@ -192,6 +192,8 @@ SOURCES += \
     streaming/video/ffmpeg-renderers/pacer/beampresent.cpp \
     streaming/beamcursor.cpp \
     streaming/beammenu.cpp \
+    streaming/beampill.cpp \
+    streaming/beamlive.cpp \
     streaming/beamnotice.cpp \
     streaming/beamstats.cpp \
     streaming/input/gamepad.cpp \
@@ -240,6 +242,8 @@ HEADERS += \
     streaming/video/ffmpeg-renderers/pacer/beampresent.h \
     streaming/beamcursor.h \
     streaming/beammenu.h \
+    streaming/beampill.h \
+    streaming/beamlive.h \
     streaming/beamnotice.h \
     streaming/beamstats.h \
     streaming/session.h \

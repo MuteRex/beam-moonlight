@@ -13,15 +13,25 @@ Linux-only.
 ## What's changed
 
 ### In-stream Beam menu
-A clickable pill at the top centre of the stream opens a menu drawn over the
-video, so stream controls don't need memorised shortcuts.
+A pill at the top of the stream shows how the connection is doing and opens a
+menu drawn over the video, so stream controls don't need memorised shortcuts.
 
-- **Idle:** a slim handle on the top edge that expands into a "Beam" pill on hover.
-- **Menu items:** Instant cursor, Fullscreen, Full immersion,
-  Screen, Performance stats (cycles Off → Basic → Standard → Advanced), Paste
-  clipboard (Stop pasting while one is typing), Release/Capture mouse,
-  Minimize, Disconnect.
-- **Full immersion** captures system keys in any window mode, so Super,
+- **Idle:** three signal bars hanging from the top edge, coloured by the
+  stream's health (all lit = fine, amber = dropping frames, decoding too
+  slowly or the PC encoding too slowly).
+- **Hovered:** the signal pill: a health dot, the PC's name (`BEAM_HOST_NAME`,
+  else Moonlight's) and the ping.
+- **Open:** the panel grows out of the pill (out to full width, then down;
+  ~280 ms ease-out, ~180 ms to close). Header: health and what's streaming
+  (resolution, frame rate, codec, bitrate). Tiles: Fullscreen (filled when
+  on), Minimize, Paste (Stop paste while one is typing), Free mouse/Capture.
+  Switches: Instant cursor, Send shortcuts to PC. Choices: Screen (only with
+  2+ screens), Stats (Off / Basic / Standard / Advanced). Disconnect, and the
+  menu's shortcut as keycaps.
+- **Movable:** drag the pill along the top edge. It stays on screen and the
+  panel opens under it; the spot is logged as `BEAM-PILL-POSITION 0..1` and
+  Beam passes it back as `BEAM_PILL_POSITION` next time.
+- **Send shortcuts to PC** captures system keys in any window mode, so Super,
   Alt+Tab and the rest go to the host (GNOME asks once to allow it; Super+Esc
   is GNOME's own way out). Off returns them to the local desktop.
 - **Screen** buttons switch which host monitor is streamed, by sending
@@ -52,7 +62,8 @@ video, so stream controls don't need memorised shortcuts.
   the mouse locked it's the way to the menu: it releases the lock while the
   menu is open and restores it on close. Ctrl+Alt+Shift+Z frees the mouse.
 - The pill's hit area reaches up to the top edge of the window, so a cursor
-  pushed against the edge still lands on it.
+  pushed against the edge still lands on it. Hit tests use the layout as last
+  drawn, so they always match what's on screen.
 - Items call Moonlight's existing shortcut handlers, so no stream logic is duplicated.
 - Clicks on the pill or menu never reach the host. Buttons held when the menu
   opens are released on the host, so nothing gets stuck down.
@@ -60,11 +71,19 @@ video, so stream controls don't need memorised shortcuts.
   the host-drawn cursor would otherwise be hidden under the overlay).
 - Scales with display height (1×–2.5×) and re-places itself on window resize.
 
-Files: `app/streaming/input/controls.cpp` (drawing, menu state, actions),
-`app/streaming/beammenu.{h,cpp}` (layout, hit-testing, the mouse lock rule, the screen-switch chord,
+Files: `app/streaming/input/controls.cpp` (menu state, actions, animation,
+dragging), `app/streaming/beampill.{h,cpp}` (draws the pill, panel and notice
+from a plain description of their state), `app/streaming/beammenu.{h,cpp}`
+(layout, hit-testing, tweens, the mouse lock rule, the screen-switch chord,
 the immersion rule; no window needed, so it's unit tested),
-`app/streaming/beamdraw.{h,cpp}` (anti-aliased rounded shapes and text),
-hooks in `input.cpp`, `mouse.cpp`, `keyboard.cpp`, `session.cpp`.
+`app/streaming/beamlive.{h,cpp}` (health, ping and stream details from the
+decoder, once a second), `app/streaming/beamdraw.{h,cpp}` (anti-aliased
+shapes, lines, shadows and text), hooks in `input.cpp`, `mouse.cpp`,
+`keyboard.cpp`, `session.cpp`.
+
+To look at the overlay without a stream: `make -C tests/beam render &&
+tests/beam/render_pill out-dir [scale] [viewport-width]` writes BMPs of each
+state and of the opening animation.
 
 ### Host cursor, notices, snap back to live
 
@@ -154,6 +173,8 @@ for the stats panel.
 | Variable | Effect |
 |----------|--------|
 | `BEAM_HIDE_PILL=1` | Hide the pill; Ctrl+Alt+Shift+B still opens the menu |
+| `BEAM_PILL_POSITION=0..1` | Where the pill sits along the top edge (default 0.5, the middle) |
+| `BEAM_HOST_NAME=name` | The PC's name in the pill |
 | `BEAM_STATS_LEVEL=basic\|standard\|advanced` | Starting stats level (default standard) |
 | `BEAM_DISPLAY_POS=x,y` | Monitor to open the stream on |
 | `BEAM_SCREENS=n` | Screen buttons in the menu, 1–12 (default 2) |

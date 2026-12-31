@@ -2,6 +2,7 @@
 #include "beamstats.h"
 #include "beamnotice.h"
 #include "beammenu.h"
+#include "beamlive.h"
 #include "settings/streamingpreferences.h"
 #include "streaming/streamutils.h"
 #include "backend/richpresencemanager.h"
@@ -2025,13 +2026,19 @@ void Session::exec()
 
     // Beam: show the in-session controls pill; start the stats from scratch
     BeamNotice::reset();
+    {
+        QByteArray beamName = qgetenv("BEAM_HOST_NAME");
+        m_InputHandler->setControlsHostName(!beamName.isEmpty() ? beamName.constData()
+                                                                 : m_Computer->name.toUtf8().constData());
+    }
+    BeamLive::reset();
     m_InputHandler->setControlsVisible(true);
     BeamStats::reset();
     m_InputHandler->applyLocalCursor();
     m_InputHandler->startHostCursor();
     if (qEnvironmentVariableIntValue("BEAM_HINTS") != 0) {
         BeamNotice::show(BeamNotice::SourceHint, BeamNotice::LevelInfo, "Beam menu: Ctrl+Alt+Shift+B",
-                         "or click the handle at the top of the screen", 6000);
+                         "or click the signal bars at the top of the screen", 6000);
     }
 
     // Switch to async logging mode when we enter the SDL loop
@@ -2090,6 +2097,12 @@ void Session::exec()
                 break;
             case SDL_CODE_BEAM_REFRESH_CONTROLS:
                 m_InputHandler->refreshControls();
+                break;
+            case SDL_CODE_BEAM_ANIMATE:
+                m_InputHandler->stepControlsAnimation();
+                break;
+            case SDL_CODE_BEAM_LIVE:
+                m_InputHandler->onLiveStatus();
                 break;
             case SDL_CODE_BEAM_CURSOR:
                 m_InputHandler->handleHostCursorEvent((BeamCursor::Message*)event.user.data1);

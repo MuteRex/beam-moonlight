@@ -25,49 +25,104 @@ static bool overlaps(const SDL_Rect& a, const SDL_Rect& b)
     return SDL_HasIntersection(&a, &b) == SDL_TRUE;
 }
 
-static void testLayoutGeometry()
+static LayoutInput input(bool open, float scale, int screens, int viewport = 1920, float position = 0.5f)
 {
-    const float scales[] = { 1.0f, 1.5f, 2.0f, 2.5f };
-    for (float scale : scales) {
-        for (int screens = 1; screens <= MaxScreens; screens++) {
-            Layout l = computeLayout(true, scale, screens);
-            CHECK(l.screens == screens);
-            CHECK(l.width == l.panel.w);
-            CHECK(l.height == l.panel.y + l.panel.h);
-            CHECK(inside(l.pill, { 0, 0, l.width, l.height }));
-
-            for (int i = 0; i < RowCount; i++) {
-                CHECK(inside(l.rows[i], l.panel));
-                if (i > 0) {
-                    CHECK(l.rows[i].y >= l.rows[i - 1].y + l.rows[i - 1].h);
-                }
-            }
-            // Disconnect sits apart from the rest
-            CHECK(l.rows[RowDisconnect].y > l.rows[RowMinimize].y + l.rows[RowMinimize].h);
-            CHECK(l.footerY >= l.rows[RowDisconnect].y + l.rows[RowDisconnect].h);
-
-            const SDL_Rect& row = l.rows[RowScreen];
-            for (int i = 0; i < screens; i++) {
-                CHECK(inside(l.screenChips[i], row));
-                // Room for the "Screen" label on the left
-                CHECK(l.screenChips[i].x >= row.x + (int)(80 * scale));
-                if (i > 0) {
-                    CHECK(!overlaps(l.screenChips[i], l.screenChips[i - 1]));
-                    CHECK(l.screenChips[i].x > l.screenChips[i - 1].x);
-                }
-            }
-        }
+    auto px = [scale](int v) { return (int)(v * scale + 0.5f); };
+    LayoutInput in = {};
+    in.scale = scale;
+    in.viewportWidth = viewport;
+    in.position = position;
+    in.menuOpen = open;
+    in.screens = screens;
+    in.pillWidth = px(140);
+    in.screenChoiceWidth = px(26);
+    const int stats[StatsChoices] = { 36, 48, 68, 72 };
+    for (int i = 0; i < StatsChoices; i++) {
+        in.statsChoiceWidths[i] = px(stats[i]);
     }
+    in.disconnectWidth = px(124);
+    in.keysWidth = px(140);
+    return in;
 }
 
-static void testScreenCountClamped()
+static void testLayoutGeometry()
 {
-    CHECK(computeLayout(true, 1.0f, 0).screens == 1);
-    CHECK(computeLayout(true, 1.0f, -4).screens == 1);
-    CHECK(computeLayout(true, 1.0f, 99).screens == MaxScreens);
-    // A wide menu only when many screens need the room
-    CHECK(computeLayout(true, 1.0f, 2).width == computeLayout(true, 1.0f, 1).width);
-    CHECK(computeLayout(true, 1.0f, 12).width > computeLayout(true, 1.0f, 2).width);
+    for (float scale : { 1.0f, 1.5f, 2.0f }) {
+        for (int screens : { 1, 2, 3, 12 }) {
+            Layout l = computeLayout(input(true, scale, screens));
+            SDL_Rect surface = { 0, 0, l.width, l.height };
+            CHECK(inside(l.pill, surface));
+            CHECK(inside(l.panel, surface));
+            CHECK(!overlaps(l.pill, l.panel));
+            CHECK(inside(l.header, l.panel));
+            for (int i = 0; i < RowCount; i++) {
+                if (i == RowScreen && screens < 2) {
+                    CHECK(l.rows[i].w == 0);
+                    continue;
+                }
+                CHECK(inside(l.rows[i], l.panel));
+                for (int j = i + 1; j < RowCount; j++) {
+                    CHECK(!overlaps(l.rows[i], l.rows[j]));
+                }
+            }
+            CHECK(l.screens == (screens >= 2 ? screens : 0));
+            for (int i = 0; i < l.screens; i++) {
+                CHECK(inside(l.screenChips[i], l.rows[RowScreen]));
+            }
+            for (int i = 0; i < StatsChoices; i++) {
+                CHECK(inside(l.statsChoices[i], l.rows[RowStats]));
+                if (i > 0) {
+                    CHECK(l.statsChoices[i].x >= l.statsChoices[i - 1].x + l.statsChoices[i - 1].w);
+                }
+            }
+            CHECK(inside(l.keys, l.panel));
+            CHECK(!overlaps(l.keys, l.rows[RowDisconnect]));
+            // Tiles share a row
+            CHECK(l.rows[RowFullScreen].y == l.rows[RowReleaseMouse].y);
+            CHECK(isTile(RowPaste) && !isTile(RowStats));
+        }
+    }
+    // Twelve screens widen the panel instead of spilling out of it
+    CHECK(computeLayout(input(true, 1.0f, 12)).panel.w > computeLayout(input(true, 1.0f, 2)).panel.w);
+}
+
+static void testPillPosition()
+{
+    // Centred by default; the surface sits at originX in the viewport
+    Layout mid = computeLayout(input(false, 1.0f, 1));
+    CHECK(SDL_abs(mid.originX + mid.pill.x + mid.pill.w / 2 - 960) <= 1);
+    CHECK(!mid.centred);
+
+    // Dragged to the far right: the pill and panel stay on screen
+    for (bool open : { false, true }) {
+        Layout l = computeLayout(input(open, 1.0f, 2, 1920, 1.0f));
+        CHECK(l.originX >= 0 && l.originX + l.width <= 1920);
+        CHECK(l.originX + l.pill.x + l.pill.w <= 1920 - 8);
+        if (open) {
+            CHECK(l.originX + l.panel.x + l.panel.w <= 1920 - 8);
+        }
+        Layout left = computeLayout(input(open, 1.0f, 2, 1920, 0.0f));
+        CHECK(left.originX + left.pill.x >= 8);
+        CHECK(left.originX >= 0);
+    }
+
+    // The panel hangs under the pill when there's room
+    Layout l = computeLayout(input(true, 1.0f, 2, 1920, 0.3f));
+    CHECK(SDL_abs((l.pill.x + l.pill.w / 2) - (l.panel.x + l.panel.w / 2)) <= 1);
+
+    // Unknown viewport: centred by the renderer
+    Layout unknown = computeLayout(input(true, 1.0f, 2, 0));
+    CHECK(unknown.centred);
+
+    // A viewport narrower than the panel still lays out
+    Layout tiny = computeLayout(input(true, 1.0f, 2, 200));
+    CHECK(tiny.width > 0 && tiny.panel.w > 0);
+
+    // Dragging
+    CHECK(draggedPosition(0.5f, 192, 1920) > 0.59f && draggedPosition(0.5f, 192, 1920) < 0.61f);
+    CHECK(draggedPosition(0.9f, 1000, 1920) == 1.0f);
+    CHECK(draggedPosition(0.1f, -1000, 1920) == 0.0f);
+    CHECK(draggedPosition(0.4f, 50, 0) == 0.4f);
 }
 
 static int centerX(const SDL_Rect& r) { return r.x + r.w / 2; }
@@ -75,39 +130,77 @@ static int centerY(const SDL_Rect& r) { return r.y + r.h / 2; }
 
 static void testHitTestClosed()
 {
-    Layout l = computeLayout(false, 1.0f, 2);
-    CHECK(l.width == l.pill.w);
+    Layout l = computeLayout(input(false, 1.0f, 2));
     CHECK(hitTest(l, false, false, centerX(l.pill), centerY(l.pill)) == HitPill);
     CHECK(hitTest(l, false, true, centerX(l.pill), centerY(l.pill)) == HitNone);
     CHECK(hitTest(l, false, false, l.width + 5, l.height + 5) == HitNone);
-
-    // A cursor pushed against the top edge still hits the pill, but not beside it
-    CHECK(l.pill.y > 0);
-    CHECK(hitTest(l, false, false, centerX(l.pill), 0) == HitPill);
-    CHECK(hitTest(l, false, true, centerX(l.pill), 0) == HitNone);
+    // The idle tab is inside the pill's hit area, up to the window edge
+    CHECK(hitTest(l, false, false, centerX(l.handle), 0) == HitPill);
     CHECK(hitTest(l, false, false, l.pill.x - 1, 0) == HitNone);
     CHECK(hitTest(l, false, false, l.pill.x + l.pill.w, 0) == HitNone);
 }
 
 static void testHitTestOpen()
 {
-    Layout l = computeLayout(true, 1.0f, 3);
+    Layout l = computeLayout(input(true, 1.0f, 3));
     CHECK(hitTest(l, true, false, centerX(l.pill), centerY(l.pill)) == HitPill);
-    // The pill can be hidden while the menu is open (Ctrl+Alt+Shift+B)
     CHECK(hitTest(l, true, true, centerX(l.pill), centerY(l.pill)) != HitPill);
-
     for (int i = 0; i < RowCount; i++) {
-        // Left side of each row: the label, never a chip
-        CHECK(hitTest(l, true, false, l.rows[i].x + 10, centerY(l.rows[i])) == i);
+        CHECK(hitTest(l, true, false, l.rows[i].x + 3, l.rows[i].y + 3) == i);
     }
     for (int i = 0; i < l.screens; i++) {
         CHECK(hitTest(l, true, false, centerX(l.screenChips[i]), centerY(l.screenChips[i])) == HitScreenChip + i);
     }
-
-    // The gap above Disconnect is panel, not a row
-    int gapY = l.rows[RowMinimize].y + l.rows[RowMinimize].h + 2;
-    CHECK(hitTest(l, true, false, centerX(l.panel), gapY) == HitPanel);
+    for (int i = 0; i < StatsChoices; i++) {
+        CHECK(hitTest(l, true, false, centerX(l.statsChoices[i]), centerY(l.statsChoices[i])) == HitStatsChoice + i);
+    }
+    // Panel padding is part of the menu but not a control
+    CHECK(hitTest(l, true, false, l.panel.x + 3, l.panel.y + 3) == HitPanel);
     CHECK(hitTest(l, true, false, l.width + 5, 5) == HitNone);
+    // Closed (still laid out open while it animates shut): only the pill
+    CHECK(hitTest(l, false, false, centerX(l.rows[RowPaste]), centerY(l.rows[RowPaste])) == HitNone);
+}
+
+static void testNoticeLayout()
+{
+    for (float scale : { 1.0f, 2.0f }) {
+        LayoutInput in = input(false, scale, 2);
+        in.noticeWidth = (int)(400 * scale);
+        in.noticeHeight = (int)(54 * scale);
+        Layout l = computeLayout(in);
+        SDL_Rect surface = { 0, 0, l.width, l.height };
+        CHECK(l.notice.w == in.noticeWidth && l.notice.h == in.noticeHeight);
+        CHECK(inside(l.notice, surface));
+        CHECK(l.notice.y >= l.pill.y + l.pill.h);
+        CHECK(hitTest(l, false, false, centerX(l.pill), centerY(l.pill)) == HitPill);
+        // The notice doesn't take clicks
+        CHECK(hitTest(l, false, false, centerX(l.notice), centerY(l.notice)) == HitNone);
+
+        // Never with the menu open
+        in.menuOpen = true;
+        CHECK(computeLayout(in).notice.w == 0);
+    }
+}
+
+static void testTween()
+{
+    Tween t = {};
+    CHECK(tweenValue(t, 1000) == 0.0f);
+    tweenTo(t, 1.0f, 1000, 200);
+    CHECK(tweenRunning(t, 1100));
+    float mid = tweenValue(t, 1100);
+    CHECK(mid > 0.5f && mid < 1.0f);     // eases out: past halfway at half time
+    CHECK(tweenValue(t, 1200) == 1.0f);
+    CHECK(!tweenRunning(t, 1200));
+    // Reversed halfway: starts from where it is, and takes part of the time
+    tweenTo(t, 1.0f, 1000, 200);
+    Tween u = {};
+    tweenTo(u, 1.0f, 0, 200);
+    float at = tweenValue(u, 50);
+    tweenTo(u, 0.0f, 50, 200);
+    CHECK(SDL_fabsf(tweenValue(u, 50) - at) < 0.001f);
+    CHECK(u.duration < 200);
+    CHECK(tweenValue(u, 50 + u.duration) == 0.0f);
 }
 
 static void testImmersion()
@@ -184,31 +277,6 @@ static void testHostCursor()
         CHECK(events[3].keyCode == (short)0x804E && events[3].action == KEY_ACTION_DOWN);
         CHECK(events[3].modifiers == (MODIFIER_CTRL | MODIFIER_ALT | MODIFIER_SHIFT));
     }
-}
-
-static void testNoticeLayout()
-{
-    for (float scale : { 1.0f, 2.0f }) {
-        Layout plain = computeLayout(false, scale, 2);
-        Layout l = computeLayout(false, scale, 2, (int)(400 * scale), (int)(54 * scale));
-        CHECK(l.notice.w == (int)(400 * scale) && l.notice.h == (int)(54 * scale));
-        CHECK(l.notice.y >= l.pill.y + l.pill.h);
-        CHECK(l.height == l.notice.y + l.notice.h);
-        CHECK(l.width >= l.notice.w && l.notice.x >= 0);
-        // The pill stays centred, so it hit-tests where it is drawn
-        CHECK(l.pill.x + l.pill.w / 2 == l.width / 2 || l.pill.x + l.pill.w / 2 == l.width / 2 - 1 ||
-              l.pill.x + (l.pill.w + 1) / 2 == l.width / 2);
-        CHECK(hitTest(l, false, false, l.pill.x + 5, l.pill.y + 5) == HitPill);
-        // The card itself takes no clicks
-        CHECK(hitTest(l, false, false, l.notice.x + 5, l.notice.y + 5) == HitNone);
-        // No notice: same layout as before
-        CHECK(plain.notice.w == 0 && plain.height == plain.pill.y + plain.pill.h);
-        // Hidden while the menu is open
-        CHECK(computeLayout(true, scale, 2, 400, 54).notice.w == 0);
-    }
-    // A notice narrower than the pill doesn't shrink it
-    Layout narrow = computeLayout(false, 1.0f, 2, 20, 30);
-    CHECK(narrow.width >= narrow.pill.w);
 }
 
 static void testHealth()
@@ -402,7 +470,8 @@ static void testUnpremultiply()
 int main()
 {
     testLayoutGeometry();
-    testScreenCountClamped();
+    testPillPosition();
+    testTween();
     testHitTestClosed();
     testHitTestOpen();
     testImmersion();

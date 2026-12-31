@@ -18,6 +18,10 @@ namespace BeamCursor { class Client; struct Message; }
 #define SDL_CODE_BEAM_REFRESH_CONTROLS 120
 // Beam: a message from the host cursor helper (beamcursor.h)
 #define SDL_CODE_BEAM_CURSOR 121
+// Beam: the pill's animation wants its next frame
+#define SDL_CODE_BEAM_ANIMATE 122
+// Beam: new connection status for the pill (beamlive.h)
+#define SDL_CODE_BEAM_LIVE 123
 
 struct GamepadState {
     SDL_GameController* controller;
@@ -179,6 +183,13 @@ public:
 
     void refreshControls();
 
+    // Beam: next frame of the pill's animation, and new connection status
+    void stepControlsAnimation();
+    void onLiveStatus();
+
+    // Beam: the PC's name, shown in the pill
+    void setControlsHostName(const char* name);
+
     // Beam: the local (instant) cursor, and the host's back before disconnecting
     void applyLocalCursor();
 
@@ -288,6 +299,12 @@ private:
 
     void setControlsMenuOpen(bool open);
 
+    // Lit while hovered, open or dragged; animates the change
+    void updateControlsLit();
+    void setStatsLevel(int level);   // 0 = off
+    void scheduleControlsAnimation();
+    bool viewportPixels(int* width, float* pixelsPerPoint);
+
     void renderControls();
 
     void cleanupControls();
@@ -362,9 +379,20 @@ private:
     int m_ControlsHoveredItem;
     int m_ControlsPressedItem;
     float m_ControlsScale;
-    int m_ControlsNoticeWidth, m_ControlsNoticeHeight;   // notice card as last drawn
-    TTF_Font* m_ControlsFont;
-    TTF_Font* m_ControlsSmallFont;
+    TTF_Font* m_ControlsFont;        // medium 14
+    TTF_Font* m_ControlsBodyFont;    // regular 14
+    TTF_Font* m_ControlsSmallFont;   // regular 12
+    TTF_Font* m_ControlsTinyFont;    // medium 11
+    BeamMenu::Layout m_ControlsLayout;   // as last drawn; hit tests use it
+    BeamMenu::Tween m_ControlsOpenAnim;  // panel growing out of the pill
+    BeamMenu::Tween m_ControlsLitAnim;   // idle tab turning into the pill
+    SDL_TimerID m_ControlsAnimTimer;
+    float m_PillPosition;            // along the top edge, 0..1 (BEAM_PILL_POSITION)
+    bool m_PillDragging;
+    int m_PillPressX;                // window x where the pill was pressed
+    float m_PillDragStart;
+    int m_ControlsHealthShown;
+    char m_ControlsHostName[64];
     int m_ControlsScreens;       // screen buttons shown (BEAM_SCREENS)
     int m_ControlsScreen;        // host screen we last switched to
     std::vector<SDL_Keycode> m_LocalKeys;   // never sent to the host (BEAM_LOCAL_KEYS)

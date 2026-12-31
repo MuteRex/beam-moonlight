@@ -2,6 +2,7 @@
 #include "ffmpeg.h"
 #include "streaming/beamstats.h"
 #include "streaming/beammenu.h"
+#include "streaming/beamlive.h"
 #include "streaming/beamnotice.h"
 #include "utils.h"
 #include "streaming/session.h"
@@ -1002,6 +1003,20 @@ void FFmpegVideoDecoder::stringifyVideoStats(VIDEO_STATS& stats, char* output, i
     }
 }
 
+namespace {
+
+void beamCodecName(int videoFormat, char* out, size_t size)
+{
+    const char* codec = (videoFormat & VIDEO_FORMAT_MASK_AV1) ? "AV1" :
+                        (videoFormat & VIDEO_FORMAT_MASK_H265) ? "HEVC" : "H.264";
+    SDL_snprintf(out, size, "%s%s%s%s", codec,
+                 (videoFormat & VIDEO_FORMAT_MASK_10BIT) ? " 10-bit" : "",
+                 (videoFormat & VIDEO_FORMAT_MASK_YUV444) ? " 4:4:4" : "",
+                 LiGetCurrentHostDisplayHdrMode() ? " HDR" : "");
+}
+
+}
+
 void FFmpegVideoDecoder::publishBeamStats(VIDEO_STATS& stats)
 {
     BeamStats::Snapshot s = {};
@@ -1060,12 +1075,7 @@ void FFmpegVideoDecoder::publishBeamStats(VIDEO_STATS& stats)
 
     s.width = m_VideoDecoderCtx != nullptr ? m_VideoDecoderCtx->width : m_OriginalVideoWidth;
     s.height = m_VideoDecoderCtx != nullptr ? m_VideoDecoderCtx->height : m_OriginalVideoHeight;
-    const char* codec = (m_VideoFormat & VIDEO_FORMAT_MASK_AV1) ? "AV1" :
-                        (m_VideoFormat & VIDEO_FORMAT_MASK_H265) ? "HEVC" : "H.264";
-    SDL_snprintf(s.codec, sizeof(s.codec), "%s%s%s%s", codec,
-                 (m_VideoFormat & VIDEO_FORMAT_MASK_10BIT) ? " 10-bit" : "",
-                 (m_VideoFormat & VIDEO_FORMAT_MASK_YUV444) ? " 4:4:4" : "",
-                 LiGetCurrentHostDisplayHdrMode() ? " HDR" : "");
+    beamCodecName(m_VideoFormat, s.codec, sizeof(s.codec));
 
     if (m_FrontendRenderer != nullptr && m_BackendRenderer != nullptr &&
             m_FrontendRenderer != m_BackendRenderer) {
@@ -1083,10 +1093,6 @@ void FFmpegVideoDecoder::publishBeamStats(VIDEO_STATS& stats)
 
 void FFmpegVideoDecoder::checkBeamHealth(VIDEO_STATS& stats)
 {
-    if (!BeamNotice::warningsEnabled()) {
-        return;
-    }
-
     BeamMenu::HealthSample sample = {};
     sample.targetFps = m_StreamFps;
     if (stats.totalFrames > 0) {
@@ -1100,7 +1106,19 @@ void FFmpegVideoDecoder::checkBeamHealth(VIDEO_STATS& stats)
     }
 
     int health = BeamMenu::evaluateHealth(m_BeamHealth, sample);
-    if (health == m_BeamHealthShown) {
+
+    // The pill's signal bars, ping and stream details
+    BeamLive::Info live = {};
+    live.health = health;
+    uint32_t rtt, rttVariance;
+    live.pingMs = LiGetEstimatedRttInfo(&rtt, &rttVariance) ? (int)rtt : -1;
+    live.videoHeight = m_VideoDecoderCtx != nullptr ? m_VideoDecoderCtx->height : m_OriginalVideoHeight;
+    live.fps = m_StreamFps;
+    beamCodecName(m_VideoFormat, live.codec, sizeof(live.codec));
+    live.mbps = m_BwTracker.GetAverageMbps();
+    BeamLive::publish(live);
+
+    if (!BeamNotice::warningsEnabled() || health == m_BeamHealthShown) {
         return;
     }
     m_BeamHealthShown = health;

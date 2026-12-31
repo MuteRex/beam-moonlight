@@ -4,55 +4,147 @@
 
 namespace BeamMenu {
 
-Layout computeLayout(bool menuOpen, float scale, int screens, int noticeWidth, int noticeHeight)
+namespace {
+
+int clampInt(int v, int lo, int hi)
 {
-    auto px = [scale](float v) { return (int)(v * scale + 0.5f); };
+    return hi < lo ? (lo + hi) / 2 : SDL_max(lo, SDL_min(hi, v));
+}
+
+void unite(SDL_Rect& box, const SDL_Rect& r)
+{
+    if (r.w <= 0 || r.h <= 0) {
+        return;
+    }
+    if (box.w <= 0) {
+        box = r;
+        return;
+    }
+    SDL_UnionRect(&box, &r, &box);
+}
+
+void offset(SDL_Rect& r, int dx)
+{
+    if (r.w > 0) {
+        r.x -= dx;
+    }
+}
+
+}
+
+bool isTile(int row)
+{
+    return row == RowFullScreen || row == RowMinimize || row == RowPaste || row == RowReleaseMouse;
+}
+
+Layout computeLayout(const LayoutInput& in)
+{
+    auto px = [&in](float v) { return (int)(v * in.scale + 0.5f); };
 
     Layout layout = {};
-    layout.screens = SDL_max(1, SDL_min(MaxScreens, screens));
+    const int edge = px(8);         // closest any card gets to the viewport's side
+    const int shadow = px(16);      // room for the drop shadow around cards
+    const int pad = px(14);         // panel padding
+    const int rowH = px(38);
 
-    int pillWidth = px(104), pillHeight = px(30), pillTop = px(6);
-    // Wide enough for the Screen label plus its buttons
-    int panelWidth = SDL_max(px(272), px(128) + layout.screens * px(29));
+    // Panel width: the widest of the rows, at least the design width
+    int statsWidth = px(4);
+    for (int i = 0; i < StatsChoices; i++) {
+        statsWidth += SDL_max(0, in.statsChoiceWidths[i]);
+    }
+    int screens = in.screens >= 2 ? SDL_min(MaxScreens, in.screens) : 0;
+    int screensWidth = px(4) + screens * SDL_max(px(24), in.screenChoiceWidth);
+    int footerWidth = in.disconnectWidth + px(16) + in.keysWidth;
+    int panelW = SDL_max(px(330), SDL_max(px(96) + SDL_max(statsWidth, screensWidth), footerWidth) + 2 * pad);
+    int pillW = SDL_max(px(64), in.pillWidth);
+    int pillH = px(32);
 
-    bool notice = !menuOpen && noticeWidth > 0 && noticeHeight > 0;
-    layout.width = menuOpen ? panelWidth : SDL_max(pillWidth, notice ? noticeWidth : 0);
-    layout.pill = { (layout.width - pillWidth) / 2, pillTop, pillWidth, pillHeight };
+    // Unknown viewport: lay out around the middle of something wide enough
+    int content = SDL_max(SDL_max(panelW, pillW), in.noticeWidth) + 2 * (edge + shadow);
+    layout.centred = in.viewportWidth <= 0;
+    int vw = layout.centred ? content : in.viewportWidth;
+    float position = layout.centred || in.position != in.position ? 0.5f : SDL_max(0.0f, SDL_min(1.0f, in.position));
 
-    if (!menuOpen) {
-        layout.height = pillTop + pillHeight;
-        if (notice) {
-            layout.notice = { (layout.width - noticeWidth) / 2, layout.height + px(8), noticeWidth, noticeHeight };
-            layout.height = layout.notice.y + noticeHeight;
+    int cx = clampInt((int)(position * vw + 0.5f), edge + pillW / 2, vw - edge - (pillW + 1) / 2);
+    layout.pill = { cx - pillW / 2, px(6), pillW, pillH };
+    int handleW = px(40);
+    layout.handle = { cx - handleW / 2, 0, handleW, px(15) };
+
+    int below = layout.pill.y + pillH + px(8);
+    if (in.menuOpen) {
+        int x = clampInt(cx - panelW / 2, edge, vw - edge - panelW);
+        int y = below + pad;
+        layout.header = { x + pad, y, panelW - 2 * pad, px(38) };
+        y += px(38) + px(12);
+
+        int tileGap = px(6);
+        int tileW = (panelW - 2 * pad - 3 * tileGap) / 4;
+        const int tiles[] = { RowFullScreen, RowMinimize, RowPaste, RowReleaseMouse };
+        for (int i = 0; i < 4; i++) {
+            layout.rows[tiles[i]] = { x + pad + i * (tileW + tileGap), y, tileW, px(58) };
         }
-        return layout;
-    }
+        y += px(58) + px(8);
 
-    int y = layout.pill.y + layout.pill.h + px(8);
-    layout.panel = { 0, y, panelWidth, 0 };
-
-    y += px(8);
-    for (int i = 0; i < RowCount; i++) {
-        // Separate the destructive action from the rest
-        if (i == RowDisconnect) {
-            y += px(9);
+        const int rows[] = { RowLocalCursor, RowImmersion, RowScreen, RowStats };
+        for (int row : rows) {
+            if (row == RowScreen && screens == 0) {
+                continue;
+            }
+            layout.rows[row] = { x + px(6), y, panelW - px(12), rowH };
+            y += rowH;
         }
-        layout.rows[i] = { px(6), y, panelWidth - px(12), px(34) };
-        y += px(34);
+
+        // Choices sit right-aligned in their rows, inside a 2px track
+        int choiceH = px(26);
+        const SDL_Rect& statsRow = layout.rows[RowStats];
+        int cx2 = statsRow.x + statsRow.w - px(8) - px(2);
+        for (int i = StatsChoices - 1; i >= 0; i--) {
+            int w = SDL_max(0, in.statsChoiceWidths[i]);
+            cx2 -= w;
+            layout.statsChoices[i] = { cx2, statsRow.y + (rowH - choiceH) / 2 + px(2), w, choiceH - px(4) };
+        }
+        layout.screens = screens;
+        if (screens > 0) {
+            const SDL_Rect& screenRow = layout.rows[RowScreen];
+            int w = SDL_max(px(24), in.screenChoiceWidth);
+            int sx = screenRow.x + screenRow.w - px(8) - px(2) - screens * w;
+            for (int i = 0; i < screens; i++) {
+                layout.screenChips[i] = { sx + i * w, screenRow.y + (rowH - choiceH) / 2 + px(2), w, choiceH - px(4) };
+            }
+        }
+
+        y += px(10);
+        layout.rows[RowDisconnect] = { x + pad, y, in.disconnectWidth, px(32) };
+        layout.keys = { x + panelW - pad - in.keysWidth, y, in.keysWidth, px(32) };
+        y += px(32) + px(12);
+        layout.panel = { x, below, panelW, y - below };
+    }
+    else if (in.noticeWidth > 0 && in.noticeHeight > 0) {
+        int x = clampInt(cx - in.noticeWidth / 2, edge, vw - edge - in.noticeWidth);
+        layout.notice = { x, below, in.noticeWidth, in.noticeHeight };
     }
 
-    const SDL_Rect& screenRow = layout.rows[RowScreen];
-    int chipW = px(24), chipH = px(22), chipGap = px(5);
-    int chipX = screenRow.x + screenRow.w - px(8) - layout.screens * chipW - (layout.screens - 1) * chipGap;
-    for (int i = 0; i < layout.screens; i++) {
-        layout.screenChips[i] = { chipX + i * (chipW + chipGap), screenRow.y + (screenRow.h - chipH) / 2, chipW, chipH };
-    }
+    // The surface: everything plus room for shadows, kept inside the viewport
+    SDL_Rect box = {};
+    unite(box, layout.pill);
+    unite(box, layout.handle);
+    unite(box, layout.panel);
+    unite(box, layout.notice);
+    int left = SDL_max(0, box.x - shadow);
+    int right = SDL_min(vw, box.x + box.w + shadow);
+    layout.originX = left;
+    layout.width = right - left;
+    layout.height = box.y + box.h + shadow;
 
-    layout.footerY = y + px(4);
-    y = layout.footerY + px(22);
-
-    layout.panel.h = y - layout.panel.y;
-    layout.height = y;
+    offset(layout.pill, left);
+    offset(layout.handle, left);
+    offset(layout.panel, left);
+    offset(layout.header, left);
+    offset(layout.keys, left);
+    offset(layout.notice, left);
+    for (SDL_Rect& r : layout.rows) offset(r, left);
+    for (SDL_Rect& r : layout.screenChips) offset(r, left);
+    for (SDL_Rect& r : layout.statsChoices) offset(r, left);
     return layout;
 }
 
@@ -65,12 +157,17 @@ int hitTest(const Layout& layout, bool menuOpen, bool pillHidden, int x, int y)
             y >= 0 && y < layout.pill.y + layout.pill.h) {
         return HitPill;
     }
-    if (!menuOpen) {
+    if (!menuOpen || layout.panel.w <= 0) {
         return HitNone;
     }
     for (int i = 0; i < layout.screens; i++) {
         if (SDL_PointInRect(&point, &layout.screenChips[i])) {
             return HitScreenChip + i;
+        }
+    }
+    for (int i = 0; i < StatsChoices; i++) {
+        if (SDL_PointInRect(&point, &layout.statsChoices[i])) {
+            return HitStatsChoice + i;
         }
     }
     for (int i = 0; i < RowCount; i++) {
@@ -79,6 +176,42 @@ int hitTest(const Layout& layout, bool menuOpen, bool pillHidden, int x, int y)
         }
     }
     return SDL_PointInRect(&point, &layout.panel) ? HitPanel : HitNone;
+}
+
+float tweenValue(const Tween& tween, Uint32 now)
+{
+    if (tween.duration == 0 || now - tween.start >= tween.duration) {
+        return tween.to;
+    }
+    float t = (float)(now - tween.start) / tween.duration;
+    float eased = 1.0f - (1.0f - t) * (1.0f - t) * (1.0f - t);
+    return tween.from + (tween.to - tween.from) * eased;
+}
+
+bool tweenRunning(const Tween& tween, Uint32 now)
+{
+    return tween.duration != 0 && now - tween.start < tween.duration;
+}
+
+void tweenTo(Tween& tween, float target, Uint32 now, Uint32 fullMs)
+{
+    if (target == tween.to) {
+        return;
+    }
+    float current = tweenValue(tween, now);
+    tween.from = current;
+    tween.to = target;
+    tween.start = now;
+    tween.duration = SDL_max((Uint32)1, (Uint32)(fullMs * SDL_fabsf(target - current) + 0.5f));
+}
+
+float draggedPosition(float start, int dx, int viewportWidth)
+{
+    if (viewportWidth <= 0) {
+        return start;
+    }
+    float position = start + (float)dx / viewportWidth;
+    return SDL_max(0.0f, SDL_min(1.0f, position));
 }
 
 int evaluateHealth(HealthState& state, const HealthSample& sample)

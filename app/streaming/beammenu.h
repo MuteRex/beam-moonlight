@@ -22,30 +22,72 @@ enum Row {
 };
 
 // Hit-test results besides a row index
-const int HitPanel = -3;        // inside the menu, between rows
+const int HitPanel = -3;        // inside the menu, between controls
 const int HitNone = -2;
 const int HitPill = -1;
 const int HitScreenChip = 100;  // + screen index
+const int HitStatsChoice = 200; // + 0 Off, 1 Basic, 2 Standard, 3 Advanced
 
 // Sunshine switches monitors on Ctrl+Alt+Shift+F1..F12
 const int MaxScreens = 12;
+const int StatsChoices = 4;
 
-struct Layout {
-    int width, height;
-    SDL_Rect pill;
-    SDL_Rect panel;
-    SDL_Rect rows[RowCount];
-    SDL_Rect screenChips[MaxScreens];
-    int screens;                // chips laid out (clamped to 1..MaxScreens)
-    int footerY;
-    SDL_Rect notice;            // card under the pill; zero size when there is none
+// What the layout needs to know; text widths are measured by the renderer
+struct LayoutInput {
+    float scale;
+    int viewportWidth;          // overlay pixels; 0 = unknown, centred
+    float position;             // pill centre along the top edge, 0 left .. 1 right
+    bool menuOpen;              // lay out the panel (also while it animates shut)
+    int screens;                // the Screen row shows only for 2 or more
+    int pillWidth;              // the lit pill (dot, name, ping)
+    int screenChoiceWidth;      // one screen button
+    int statsChoiceWidths[StatsChoices];
+    int disconnectWidth;
+    int keysWidth;              // "Menu" and its keycaps
+    int noticeWidth, noticeHeight;  // 0 = no notice (never shown with the menu)
 };
 
-// noticeWidth/Height: the notice card's size, 0 for none (it is hidden while
-// the menu is open)
-Layout computeLayout(bool menuOpen, float scale, int screens, int noticeWidth = 0, int noticeHeight = 0);
+// Rects are in overlay-surface pixels. The surface goes at `originX` in the
+// viewport, or centred when the viewport width is unknown.
+struct Layout {
+    int originX;
+    bool centred;
+    int width, height;
+    SDL_Rect handle;            // idle: signal bars hanging from the top edge
+    SDL_Rect pill;              // hovered or open
+    SDL_Rect panel;
+    SDL_Rect header;            // health line and stream details
+    // Tiles for Fullscreen, Minimize, Paste and Release mouse; full-width rows
+    // for the switches and choices; the Disconnect button. Screen's rect is
+    // empty when the row is hidden.
+    SDL_Rect rows[RowCount];
+    SDL_Rect screenChips[MaxScreens];
+    int screens;                // screen buttons laid out (0 = row hidden)
+    SDL_Rect statsChoices[StatsChoices];
+    SDL_Rect keys;
+    SDL_Rect notice;            // zero size when there is none
+};
+
+Layout computeLayout(const LayoutInput& input);
 
 int hitTest(const Layout& layout, bool menuOpen, bool pillHidden, int x, int y);
+
+// True for the items drawn as tiles
+bool isTile(int row);
+
+// A value easing towards a target (ease-out cubic), for the overlay's motion
+struct Tween {
+    float from, to;
+    Uint32 start, duration;
+};
+
+float tweenValue(const Tween& tween, Uint32 now);
+bool tweenRunning(const Tween& tween, Uint32 now);
+// Retarget from wherever the value is now; `fullMs` is for a 0 -> 1 change
+void tweenTo(Tween& tween, float target, Uint32 now, Uint32 fullMs);
+
+// Pill position after dragging it `dx` viewport pixels from `start`
+float draggedPosition(float start, int dx, int viewportWidth);
 
 // Stream health, judged once a second from the decoder's stats window. A
 // warning needs a few bad seconds in a row, so one hiccup doesn't nag.
